@@ -1,0 +1,104 @@
+{
+  "name": "sana-dashboard",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Offline-first clinic dashboard with embedded PostgreSQL",
+  "author": "Sana",
+  "main": "main.js",
+  "scripts": {
+    "dev": "vite",
+    "server": "node server/index.js",
+    "build": "vite build",
+    "lint": "oxlint",
+    "preview": "vite preview",
+    "electron": "electron .",
+    "electron:dev": "concurrently -k \"vite\" \"node server/index.js\" \"wait-on tcp:5173 tcp:4100 && cross-env VITE_DEV_SERVER_URL=http://localhost:5173 electron .\"",
+    "electron:build": "vite build && electron-builder"
+  },
+  "build": {
+    "appId": "com.sana.clinicdashboard",
+    "productName": "Sana Clinic Dashboard",
+    "files": [
+      "dist/**/*",
+      "main.js",
+      "preload.js",
+      "server/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "vendor/postgres",
+        "to": "postgres"
+      },
+      {
+        "from": "supabase/migrations",
+        "to": "migrations"
+      },
+      {
+        "from": "loading.html",
+        "to": "loading.html"
+      },
+      {
+        "from": "scripts/firewall.ps1",
+        "to": "firewall.ps1"
+      }
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "win": {
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    },
+    "mac": {
+      "target": "dmg",
+      "category": "public.app-category.healthcare-fitness"
+    },
+    "linux": {
+      "target": "AppImage",
+      "category": "Office"
+    }
+  },
+  "dependencies": {
+    "@dnd-kit/core": "^6.3.1",
+    "@dnd-kit/utilities": "^3.2.2",
+    "@supabase/supabase-js": "^2.115.0",
+    "bcryptjs": "^3.0.2",
+    "date-fns": "^4.4.0",
+    "dotenv": "^17.2.3",
+    "express": "^5.1.0",
+    "framer-motion": "^12.42.2",
+    "i18next": "^26.3.6",
+    "lucide-react": "^1.24.0",
+    "moment": "^2.30.1",
+    "multer": "^2.0.2",
+    "pg": "^8.16.0",
+    "react": "^19.2.7",
+    "react-big-calendar": "^1.20.0",
+    "react-dom": "^19.2.7",
+    "react-hot-toast": "^2.6.0",
+    "react-i18next": "^17.0.9",
+    "react-router-dom": "^7.18.1",
+    "recharts": "^3.9.2"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.2",
+    "@types/react": "^19.2.17",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^6.0.3",
+    "concurrently": "^10.0.5",
+    "cross-env": "^10.1.0",
+    "electron": "^44.2.0",
+    "electron-builder": "^26.15.3",
+    "oxlint": "^1.71.0",
+    "tailwindcss": "^4.3.2",
+    "vite": "^8.1.1",
+    "wait-on": "^9.1.0"
+  }
+}

@@ -1,0 +1,111 @@
+# Sana Clinic Dashboard
+
+Offline-first clinic dashboard for managing patients, doctors, appointments,
+inventory and analytics. Ships as a single installable desktop app with a
+built-in, self-provisioning PostgreSQL database — no cloud services, no manual
+database setup, and no internet required.
+
+## Quick start
+
+1. Run `Sana Clinic Dashboard Setup.exe` and follow the installer wizard.
+2. On first launch the app silently provisions a private PostgreSQL cluster inside
+   the user's local data directory (`%APPDATA%\sana-dashboard`), applies schema
+   migrations, and starts the API server — all automatically.
+3. Sign up from the login screen; the new clinic is registered and ready to use
+   immediately.
+
+Data lives entirely on the local machine:
+
+| Asset               | Location                                                 |
+|---------------------|----------------------------------------------------------|
+| Patient files       | `%APPDATA%\sana-dashboard\data\patient_files`             |
+| Database cluster    | `%APPDATA%\sana-dashboard\pgdata`                          |
+| DB credentials/port | `%APPDATA%\sana-dashboard\db-config.json`                  |
+
+## Architecture
+
+```
+Browser (React SPA served via Vite)
+        │  fetch / JSON  (loopback)
+        ▼
+Node/Express API server  (server/ — express + pg + bcryptjs)
+        │  PostgreSQL wire protocol
+        ▼
+Local PostgreSQL 18  (bundled; auto-provisioned at first launch)
+```
+
+- **Electron**: `main.js` runs the API server **in-process** in packaged builds.
+  A bundled PostgreSQL cluster (from `vendor/postgres`) is started at first launch
+  and reused on subsequent starts.
+- **Auth**: email + password. Credentials and bcrypt hashes live in `app_users`
+  (replaces Supabase `auth.users`). Sessions are opaque bearer tokens stored in
+  the `sessions` table. Approval gate: a clinic must have `is_active = true`
+  before the owner can use the dashboard.
+- **RLS**: enabled on every table but with no policies — the API server enforces
+  clinic ownership by deriving `clinic_id` from the caller's session on every
+  query. (The original 22 policies depended on Supabase's `auth.uid()`.)
+
+## Local development
+
+Requirements: Node 18+. No manual database setup needed — `npm run server`
+uses `.env`'s `DATABASE_URL` when that PostgreSQL answers, otherwise it
+self-provisions the bundled embedded cluster into `.sana-db/` (same binaries
+and migrations as the packaged app, no admin rights required). Fully offline
+either way.
+
+```powershell
+npm install
+npm run server       # API on 127.0.0.1:4100 (external PG if up, else embedded)
+npm run dev          # Vite on :5173
+```
+
+To force the external database (e.g. a PostgreSQL service on port `6666`),
+make sure it is running and reachable via `.env`:
+
+```powershell
+# .env (untracked)
+DATABASE_URL=postgresql://sana_app:<password>@127.0.0.1:6666/sana
+API_PORT=4100
+```
+
+Lint: `npm run lint` · Production build: `npm run build`.
+
+## Desktop build
+
+`npm run electron:build` produces a self-contained NSIS installer (Vite build →
+electron-builder with embedded PostgreSQL binaries from `vendor/postgres`).
+
+Electron dev mode: `npm run electron:dev` (Vite + external API server + Electron).
+
+## Migrations
+
+| File | Purpose |
+| --- | --- |
+| `00001_init.sql` | Full baseline: `app_users`, 12 business tables, PK/FK/constraints, indexes, triggers, `book_appointment` RPC. |
+| `00002_local_auth.sql` | `sessions` table (opaque bearer tokens). |
+
+`supabase/schema_dump.sql` is the schema-only pg_dump of the original hosted
+project, kept as documentation/source-of-truth for column definitions.
+
+Legacy hosted-era migrations (`00002_add_plan_to_clinics.sql`,
+`00003_add_book_appointment_rpc.sql`) have been relocated to `supabase/legacy/`
+and are superseded by `00001_init.sql`.
+
+### What was intentionally not ported
+
+- **n8n signup webhook** (`notify_n8n_on_clinic_signup`) — no Gmail alert
+  locally.
+- **RLS policies** — `auth.uid()`-specific; replaced by API-level enforcement.
+- **~30 sanitized client RPCs** — unused by the current SPA.
+- **`book_appointment` old overloads + client fallback** — only the modern
+  signature exists locally.
+- Supabase **Auth / Storage / webhooks / edge functions** — all replaced by the
+  local server.
+
+## Notes
+
+- The user data directory path is based on the Electron `name` field in
+  `package.json` (`sana-dashboard`), not the `productName`.
+- For production, PostgreSQL auth should remain in `scram-sha-256` mode.
+- The hosted Supabase project (`oinveheqzbxkraccjajo`) is no longer used. Its
+  schema is preserved at `supabase/schema_dump.sql` for reference.

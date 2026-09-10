@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <!-- script-src 'unsafe-inline' is required: the error state below is rendered
+       by this inline script. With only default-src 'none' the script was
+       blocked and boot failures stayed invisible (infinite spinner). -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'" />
+  <title>Sana — Clinic Dashboard</title>
+  <style>
+    html, body { height: 100%; margin: 0; background: #0a0f1a; color: #e8ecf3;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    .wrap { height: 100%; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 18px; padding: 24px; }
+    .ring { width: 40px; height: 40px; border-radius: 50%;
+      border: 3px solid rgba(148, 163, 184, 0.25); border-top-color: #4f8cff;
+      animation: spin 0.9s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    h1 { margin: 0; font-size: 18px; font-weight: 600; text-align: center; }
+    p { margin: 0; font-size: 13px; color: #94a3b8; max-width: 460px;
+      text-align: center; line-height: 1.5; }
+    .err { color: #f87171; font-weight: 600; }
+    .box { max-width: 640px; display: flex; flex-direction: column;
+      align-items: center; gap: 12px; }
+    .muted { font-size: 12px; color: #64748b; word-break: break-all; }
+    .btn { margin-top: 4px; padding: 10px 22px; border: 0; border-radius: 8px;
+      background: #4f8cff; color: #fff; font-size: 14px; font-weight: 600;
+      cursor: pointer; }
+    .btn:hover { background: #3b76e6; }
+    details { margin-top: 10px; max-width: 640px; width: 100%; }
+    summary { font-size: 12px; color: #64748b; cursor: pointer; text-align: center; }</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="ring" id="ring"></div>
+    <h1 id="title">Starting Sana…</h1>
+    <p id="sub">Getting things ready — this only takes a moment.</p>
+
+    <div class="box" id="errBox" hidden>
+      <h1>Sana couldn&apos;t start</h1>
+      <p>Something went wrong while starting. Your data is safe — please try again.</p>
+      <button class="btn" id="retry">Retry</button>
+      <details id="tech">
+        <summary>Technical details</summary>
+        <p class="err" id="errMsg"></p>
+        <p class="muted">Startup log: <span id="logPath"></span></p>
+      </details>
+    </div>
+  </div>
+  <script>
+    const q = new URLSearchParams(window.location.search);
+    const error = q.get('error');
+    const logfile = q.get('logfile');
+
+    if (error) {
+      document.getElementById('ring').style.display = 'none';
+      document.getElementById('errBox').hidden = false;
+      document.getElementById('title').hidden = true;
+      document.getElementById('sub').hidden = true;
+      document.getElementById('errMsg').textContent = decodeURIComponent(error);
+      if (logfile) {
+        document.getElementById('logPath').textContent = decodeURIComponent(logfile);
+      }
+      document.getElementById('retry').addEventListener('click', () => {
+        try { window.sanaDesktop?.retryBoot(); } catch (e) { /* keep button live */ }
+      });
+    }
+  </script>
+</body>
+</html>
