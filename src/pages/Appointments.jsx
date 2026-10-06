@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { motion } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
+import { useLocation } from 'react-router-dom';
 import { Phone, Calendar, Clock, Activity, Stethoscope, Wallet } from 'lucide-react';
 import { fetchAppointments, onPaymentsChanged } from '../api';
 import { sortByNearestAppointment } from '../utils/sort';
@@ -9,17 +10,21 @@ import { formatCurrency } from '../utils/formatCurrency';
 import { getDoctorForAppointment } from '../data/doctorsData';
 import { getServiceName } from '../data/servicesData';
 import AppointmentModal from '../components/AppointmentModal';
+import DatePicker from '../components/DatePicker';
 import EmptyState from '../components/EmptyState';
 import StatusBadge from '../components/StatusBadge';
 import { staggerContainer, cardItem, useReducedMotion } from '../lib/motion';
 
 export default function Appointments() {
   const { t } = useTranslation();
+  const location = useLocation();
+  const navState = location.state || {};
   const [appointments, setAppointments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
-  const [sortOrder, setSortOrder] = useState('nearest');
+  const [dateFilter, setDateFilter] = useState(navState.date || '');
+  const [statusFilter, setStatusFilter] = useState(navState.status || '');
+  const [sortOrder, setSortOrder] = useState(navState.sort || 'nearest');
   const [selectedAppt, setSelectedAppt] = useState(null);
   const reduced = useReducedMotion();
 
@@ -43,7 +48,8 @@ export default function Appointments() {
     let list = appointments.filter(appt => {
       const matchesSearch = !search || appt.name?.toLowerCase().includes(search.toLowerCase());
       const matchesStatus = !statusFilter || appt.status === statusFilter;
-      return matchesSearch && matchesStatus;
+      const matchesDate = !dateFilter || appt.appointment_date === dateFilter;
+      return matchesSearch && matchesStatus && matchesDate;
     });
 
     if (sortOrder === 'nearest') {
@@ -57,7 +63,7 @@ export default function Appointments() {
     }
 
     return list;
-  }, [appointments, search, statusFilter, sortOrder]);
+  }, [appointments, search, statusFilter, dateFilter, sortOrder]);
 
   if (loading) {
     return (
@@ -70,7 +76,7 @@ export default function Appointments() {
   }
 
   const animProps = reduced ? {} : { initial: 'hidden', animate: 'visible' };
-  const hasFilters = search || statusFilter;
+  const hasFilters = search || statusFilter || dateFilter;
 
   return (
     <div className="space-y-6">
@@ -91,6 +97,25 @@ export default function Appointments() {
             onChange={e => setSearch(e.target.value)}
             className="w-full pl-9 pr-4 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-[#1A2235] focus:ring-2 focus:ring-[#4CD964]/30 outline-none text-sm text-gray-800 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500"
           />
+        </div>
+        <div className="relative">
+          <DatePicker
+            value={dateFilter}
+            onChange={setDateFilter}
+            placeholder={t('common.allDates')}
+            className="px-4 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-[#1A2235] focus:ring-2 focus:ring-[#4CD964]/30 outline-none text-sm text-gray-800 dark:text-gray-100 cursor-pointer"
+          />
+          {dateFilter && (
+            <button
+              type="button"
+              onClick={() => setDateFilter('')}
+              onMouseDown={(e) => e.preventDefault()}
+              aria-label={t('common.clearDate')}
+              className="absolute end-2 top-1/2 -translate-y-1/2 w-6 h-6 flex items-center justify-center rounded-full text-gray-400 dark:text-gray-500 hover:bg-gray-100 dark:hover:bg-[#0F1420] hover:text-gray-600 dark:hover:text-gray-300 transition-colors cursor-pointer"
+            >
+              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
+            </button>
+          )}
         </div>
         <select
           value={statusFilter}

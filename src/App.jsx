@@ -3,16 +3,17 @@ import { AuthProvider } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { LanguageProvider } from './context/LanguageContext';
 import { ConnectionProvider } from './context/ConnectionContext';
+import { StatsProvider } from './context/StatsContext';
 import ErrorBoundary from './components/ErrorBoundary';
 import Layout from './components/Layout';
 import RequireValidLicense from './components/RequireValidLicense';
 import ServerSetup from './pages/Setup';
 import Activate from './pages/Activate';
 import ClinicSetup from './pages/ClinicSetup';
-import Dashboard from './pages/Dashboard';
 import Calendar from './pages/Calendar';
 import Patients from './pages/Patients';
 import Analytics from './pages/Analytics';
+import Dashboard from './pages/Dashboard';
 import Settings from './pages/Settings';
 import Doctors from './pages/Doctors';
 import Services from './pages/Services';
@@ -39,7 +40,7 @@ function RootRedirect() {
   if (license.clinic_setup_complete !== true) {
     return <Navigate to="/setup" replace />;
   }
-  return <Navigate to="/dashboard" replace />;
+  return <Navigate to="/calendar" replace />;
 }
 
 // First-run gate: the very first launch (before a mode is chosen) shows the
@@ -59,7 +60,12 @@ export default function App() {
         <LanguageProvider>
           <ConnectionProvider>
           <AuthProvider>
-          <ErrorBoundary>
+          {/* Single source of truth for the appointments dataset every stat is
+              derived from. Inside AuthProvider so it can wait for a clinic
+              session, and above the routes so Dashboard, Analytics, Calendar and
+              TopBar all read the same cached copy. */}
+          <StatsProvider>
+            <ErrorBoundary>
           <SetupGate />
           <Routes>
             <Route path="/activate" element={<Activate />} />
@@ -78,6 +84,7 @@ export default function App() {
             <Route path="*" element={<RootRedirect />} />
           </Routes>
           </ErrorBoundary>
+          </StatsProvider>
           </AuthProvider>
           </ConnectionProvider>
           </LanguageProvider>

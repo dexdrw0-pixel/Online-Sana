@@ -111,6 +111,7 @@
     "save": "Enregistrer",
     "cancel": "Annuler",
     "confirm": "Confirmer",
+    "retry": "Réessayer",
     "delete": "Supprimer",
     "edit": "Modifier",
     "close": "Fermer",
@@ -124,6 +125,8 @@
     "today": "Aujourd'hui",
     "confirmTitle": "Êtes-vous sûr ?",
     "allStatuses": "Tous les statuts",
+    "allDates": "Toutes les dates",
+    "clearDate": "Effacer la date",
     "nearestAppt": "Rendez-vous le plus proche",
     "farthestAppt": "Rendez-vous le plus éloigné",
     "error": "Erreur",
@@ -220,7 +223,11 @@
     "openDay": "Ouvrir le planning du jour",
     "moveToDoctor": "Déplacer vers {{doctor}}",
     "undo": "Annuler",
-    "nDoctors": "{{count}} médecins"
+    "nDoctors": "{{count}} médecins",
+    "summaryTotal": "Rendez-vous de la semaine",
+    "summaryRevenue": "Revenus de la semaine",
+    "summaryOutstanding": "Impayés de la semaine",
+    "summaryCancelled": "Annulés de la semaine"
   },
   "booking": {
     "title": "Patient",
@@ -242,8 +249,10 @@
     "title": "Tableau de bord",
     "todayAppointments": "Rendez-vous d'aujourd'hui",
     "weekRevenue": "Revenus de la semaine",
+    "monthRevenue": "Revenus du mois",
     "outstandingBalance": "Solde impayé",
     "cancelledThisWeek": "Annulés cette semaine",
+    "cancelledThisMonth": "Annulés ce mois",
     "upcomingAppointments": "Rendez-vous à venir",
     "recentActivity": "Activité récente",
     "quickActions": "Actions rapides",
@@ -262,6 +271,7 @@
     "moderate": "Moyen",
     "busy": "Élevée",
     "vsLastWeek": "vs semaine dernière",
+    "vsLastPeriod": "vs période dernière",
     "noUpcoming": "Aucun rendez-vous à venir",
     "noUpcomingSubtext": "Planifiez votre prochain rendez-vous patient pour le voir ici.",
     "noActivity": "Aucune activité récente",
@@ -308,7 +318,9 @@
     "price": "Prix",
     "amountPaid": "Montant payé",
     "appointments": "rendez-vous",
-    "selected": "sélectionné"
+    "selected": "sélectionné",
+    "addPatient": "Ajouter un patient",
+    "added": "Patient ajouté"
   },
   "settings": {
     "title": "Paramètres",
@@ -429,7 +441,15 @@
     "actions": "Actions",
     "color": "Couleur agenda",
     "workingHours": "Horaires de travail",
-    "workingHoursHint": "Laisser vide pour utiliser les horaires de la clinique. Touchez un jour pour le marquer fermé.",
+    "workingHoursHint": "Définissez le service de chaque jour. Un jour désactivé signifie que le médecin ne travaille pas ce jour-là.",
+    "dayOff": "Jour de repos",
+    "from": "de",
+    "to": "à",
+    "copyToAllDays": "Appliquer à tous les jours",
+    "clear": "Effacer",
+    "overnightHint": "Une heure de fin antérieure à l'heure de début signifie que le service se termine le lendemain.",
+    "hoursIncomplete": "Saisissez une heure de début et de fin pour {day}.",
+    "hoursIncompleteHint": "Chaque jour travaillé doit avoir une heure de début et de fin.",
     "clinicHours": "Horaires de la clinique"
   },
   "appointmentModal": {
@@ -727,6 +747,7 @@
   "treatmentPlan": {
     "newTitle": "Nouveau plan de traitement",
     "editTitle": "Plan de traitement",
+    "loadError": "Impossible de charger ce plan de traitement. Il a peut-être été supprimé ou le serveur est inaccessible.",
     "doctor": "Médecin",
     "noDoctor": "Aucun médecin",
     "diagnosis": "Diagnostic",

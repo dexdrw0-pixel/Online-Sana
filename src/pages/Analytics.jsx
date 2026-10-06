@@ -6,12 +6,12 @@ import {
   XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid,
 } from 'recharts';
 import { PieChart as PieChartIcon, TrendingUp, LineChart as LineChartIcon, Sparkles } from 'lucide-react';
-import { useAppointments } from '../hooks/useAppointments';
+import { useClinicStats } from '../context/StatsContext';
 import AppointmentsChart from '../components/AppointmentsChart';
 import KpiCard from '../components/KpiCard';
 import EmptyState from '../components/EmptyState';
 import { formatCurrency } from '../utils/formatCurrency';
-import { parseAppointmentDate } from '../utils/dates';
+import { getWeekRange, getMonthRange, getPreviousRange } from '../utils/dates';
 import { staggerContainer, cardItem, useReducedMotion } from '../lib/motion';
 import { getServiceName } from '../data/servicesData';
 
@@ -108,108 +108,71 @@ function LegendList({ data }) {
 
 export default function Analytics() {
   const { t } = useTranslation();
-  const { appointments, loading } = useAppointments();
+  const { loading, statsForRange } = useClinicStats();
   const [period, setPeriod] = useState('month');
   const [showAllServices, setShowAllServices] = useState(false);
   const reduced = useReducedMotion();
 
+  // Every KPI and every chart on this page is derived by the shared stats
+  // service from one dataset. The Week/Month toggle uses the same
+  // getWeekRange()/getMonthRange() helpers as the Dashboard and the Calendar.
   const computed = useMemo(() => {
-    const now = new Date();
-    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const range = period === 'week' ? getWeekRange() : getMonthRange();
+    const current = statsForRange(range);
+    const prevRange = getPreviousRange(range, { unit: period === 'week' ? 'week' : 'month' });
+    const previous = statsForRange(prevRange);
 
-    const total = appointments.length;
-    const booked = appointments.filter(a => a.status === 'Booked').length;
-    const cancelled = appointments.filter(a => a.status === 'Cancelled').length;
-    const completed = appointments.filter(a => a.status === 'Completed').length;
-    const revenueApps = appointments.filter(a => a.status !== 'Cancelled');
-    const totalRevenue = revenueApps.reduce((s, a) => s + (a.amount_paid || 0), 0);
-    const outstandingBalance = revenueApps.reduce((s, a) => s + ((a.price || 0) - (a.amount_paid || 0)), 0);
-
-    const periodDays = period === 'week' ? 7 : 30;
-    const periodMs = periodDays * 24 * 60 * 60 * 1000;
-    const periodStart = new Date(todayStart.getTime() - periodMs);
-    const prevPeriodStart = new Date(periodStart.getTime() - periodMs);
-
-    function inPeriod(appt, start, end) {
-      const d = parseAppointmentDate(appt.appointment_date);
-      if (!d) return false;
-      return d >= start && d < end;
-    }
-
-    const currentApps = appointments.filter(a => inPeriod(a, periodStart, todayStart));
-    const prevApps = appointments.filter(a => inPeriod(a, prevPeriodStart, periodStart));
-
-    function calcTrend(current, previous) {
-      if (previous === 0) return { direction: current > 0 ? 'up' : current < 0 ? 'down' : 'flat', value: current > 0 ? 100 : 0 };
-      const pct = ((current - previous) / previous) * 100;
+    function calcTrend(now, before) {
+      if (before === 0) return { direction: now > 0 ? 'up' : now < 0 ? 'down' : 'flat', value: now > 0 ? 100 : 0 };
+      const pct = ((now - before) / before) * 100;
       return { direction: pct >= 0 ? 'up' : 'down', value: Math.abs(Math.round(pct * 10) / 10) };
     }
 
-    const trends = {
-      total: calcTrend(currentApps.length, prevApps.length),
-      completed: calcTrend(currentApps.filter(a => a.status === 'Completed').length, prevApps.filter(a => a.status === 'Completed').length),
-      totalRevenue: calcTrend(currentApps.filter(a => a.status !== 'Cancelled').reduce((s, a) => s + (a.amount_paid || 0), 0), prevApps.filter(a => a.status !== 'Cancelled').reduce((s, a) => s + (a.amount_paid || 0), 0)),
-      outstandingBalance: calcTrend(currentApps.filter(a => a.status !== 'Cancelled').reduce((s, a) => s + ((a.price || 0) - (a.amount_paid || 0)), 0), prevApps.filter(a => a.status !== 'Cancelled').reduce((s, a) => s + ((a.price || 0) - (a.amount_paid || 0)), 0)),
-      cancelled: calcTrend(currentApps.filter(a => a.status === 'Cancelled').length, prevApps.filter(a => a.status === 'Cancelled').length),
-    };
-
-    const dayMap = {};
-    appointments.forEach(a => {
-      if (a.status === 'Cancelled') return;
-      if (!dayMap[a.appointment_date]) dayMap[a.appointment_date] = { date: a.appointment_date, count: 0, revenue: 0, outstanding: 0 };
-      dayMap[a.appointment_date].count += 1;
-      dayMap[a.appointment_date].revenue += a.amount_paid || 0;
-      dayMap[a.appointment_date].outstanding += (a.price || 0) - (a.amount_paid || 0);
-    });
-    const appointmentsPerDay = Object.entries(dayMap)
-      .map(([date, d]) => ({ date, ...d }))
-      .sort((a, b) => a.date.localeCompare(b.date));
-
-    const svcMap = {};
-    appointments.forEach(a => {
-      svcMap[a.service_requested] = (svcMap[a.service_requested] || 0) + 1;
-    });
-    const topServices = Object.entries(svcMap)
-      .map(([service, count]) => ({ service: getServiceName(service) || service, count }))
-      .sort((a, b) => b.count - a.count);
-
     return {
-      stats: { total, booked, cancelled, completed, totalRevenue, outstandingBalance },
-      trends,
-      appointmentsPerDay,
-      topServices,
+      range,
+      current,
+      previous,
+      stats: {
+        total: current.counts.total,
+        booked: current.counts.booked,
+        cancelled: current.counts.cancelled,
+        completed: current.counts.completed,
+        totalRevenue: current.money.totalRevenue,
+        expectedRevenue: current.money.expectedRevenue,
+        outstandingBalance: current.money.outstandingBalance,
+      },
+      trends: {
+        total: calcTrend(current.counts.total, previous.counts.total),
+        completed: calcTrend(current.counts.completed, previous.counts.completed),
+        booked: calcTrend(current.counts.booked, previous.counts.booked),
+        cancelled: calcTrend(current.counts.cancelled, previous.counts.cancelled),
+        totalRevenue: calcTrend(current.money.totalRevenue, previous.money.totalRevenue),
+        outstandingBalance: calcTrend(current.money.outstandingBalance, previous.money.outstandingBalance),
+      },
+      // Full-range day series: every day of the selected range is present, so
+      // the charts span the whole window even on days with no appointments.
+      appointmentsPerDay: current.daySeries,
+      newPatientsPerDay: current.newPatientsPerDay,
+      topServices: current.topServices.map((s) => ({ ...s, service: getServiceName(s.service) || s.service })),
     };
-  }, [appointments, period]);
+  }, [period, statsForRange]);
 
-  const statusPie = (() => {
-    const booked = appointments.filter(a => a.status === 'Booked').length;
-    const completed = appointments.filter(a => a.status === 'Completed').length;
-    const cancelled = appointments.filter(a => a.status === 'Cancelled').length;
+  const statusPie = useMemo(() => {
+    const { booked, completed, cancelled } = computed.stats;
     return [
       { name: 'Booked', value: booked },
       { name: 'Completed', value: completed },
       { name: 'Cancelled', value: cancelled },
     ];
-  })();
+  }, [computed]);
 
-  const patientGrowth = (() => {
-    const seen = new Set();
-    const daily = {};
-    appointments
-      .sort((a, b) => a.appointment_date.localeCompare(b.appointment_date))
-      .forEach(a => {
-        if (!daily[a.appointment_date]) daily[a.appointment_date] = { date: a.appointment_date, unique: 0, cumulative: 0 };
-        if (!seen.has(a.name)) {
-          seen.add(a.name);
-          daily[a.appointment_date].unique += 1;
-        }
-      });
+  const patientGrowth = useMemo(() => {
     let cum = 0;
-    return Object.values(daily).map(d => {
+    return computed.newPatientsPerDay.map((d) => {
       cum += d.unique;
-      return { ...d, cumulative: cum };
+      return { date: d.date, unique: d.unique, cumulative: cum };
     });
-  })();
+  }, [computed]);
 
   if (loading) {
     return (
@@ -225,7 +188,7 @@ export default function Analytics() {
     );
   }
 
-  const { stats, trends, topServices, appointmentsPerDay } = computed;
+  const { stats, trends, topServices, appointmentsPerDay, current, previous } = computed;
 
   const animProps = reduced ? {} : { initial: 'hidden', animate: 'visible' };
 
@@ -309,7 +272,7 @@ export default function Analytics() {
         </motion.div>
       </motion.div>
 
-      <AppointmentsChart appointments={appointments} />
+      <AppointmentsChart stats={current} previous={previous} period={period} onPeriodChange={setPeriod} />
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="bg-white dark:bg-[#1A2235] rounded-2xl shadow-[0_2px_12px_rgba(0,0,0,0.06)] dark:shadow-none dark:border dark:border-gray-700/50 p-6">

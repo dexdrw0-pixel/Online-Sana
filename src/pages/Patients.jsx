@@ -3,16 +3,20 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
 import { Phone, Wallet } from 'lucide-react';
-import { fetchAppointments, cancelAppointment, personKey, onPaymentsChanged } from '../api';
+import { fetchAppointments, fetchPatients, cancelAppointment, personKey, onPaymentsChanged } from '../api';
 import { getPatientAvatar } from '../utils/patientAvatars';
 import { formatCurrency } from '../utils/formatCurrency';
 import { getDoctors } from '../data/doctorsData';
 import { getServiceName } from '../data/servicesData';
 import PatientProfile from '../components/PatientProfile';
+import AddPatientModal from '../components/AddPatientModal';
 import Checkbox from '../components/Checkbox';
 import DatePicker from '../components/DatePicker';
 import EmptyState from '../components/EmptyState';
+import { useAuth } from '../context/AuthContext';
+import { useClinicStats } from '../context/StatsContext';
 import { todayLocal } from '../utils/dates';
+import { outstandingTotal, outstandingOf } from '../lib/statsRules';
 import toast from 'react-hot-toast';
 import { staggerContainer, cardItem, useReducedMotion } from '../lib/motion';
 
@@ -31,8 +35,13 @@ export default function Patients() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
-  const [appointments, setAppointments] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const { clinicId } = useAuth();
+  // Appointments come from the shared provider, so balances here refresh on the
+  // same 20s/focus/local-write cycle as every other screen — a payment taken
+  // on another device shows up without a manual reload.
+  const { appointments, reload: reloadAppointments } = useClinicStats();
+  const [patients, setPatients] = useState([]);
+  const [loadingPatients, setLoadingPatients] = useState(true);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [dateFrom, setDateFrom] = useState('');
@@ -42,25 +51,30 @@ export default function Patients() {
   const [sortOrder, setSortOrder] = useState('nearest');
   const [selectedIds, setSelectedIds] = useState(new Set());
   const [selectedAppt, setSelectedAppt] = useState(null);
+  const [showAddPatient, setShowAddPatient] = useState(false);
   const searchRef = useRef(null);
   const reduced = useReducedMotion();
 
-  const reload = () => {
-    setLoading(true);
-    fetchAppointments('2024-01-01', '2027-12-31')
-      .then(data => setAppointments(Array.isArray(data) ? data : []))
-      .catch(() => toast.error('Failed to load patients'))
-      .finally(() => setLoading(false));
-  };
+  const reload = useCallback(async () => {
+    setLoadingPatients(true);
+    // The provider owns the appointment fetch; only the patient roster is local.
+    await Promise.all([
+      reloadAppointments(),
+      fetchPatients()
+        .then((ppl) => setPatients(Array.isArray(ppl) ? ppl : []))
+        .catch(() => toast.error('Failed to load patients')),
+    ]);
+    setLoadingPatients(false);
+  }, [reloadAppointments]);
 
-  useEffect(() => { reload(); }, []);
+  useEffect(() => { reload(); }, [reload]);
 
   useEffect(() => {
     const off = onPaymentsChanged(() => { reload(); });
     return off;
-    // reload is intentionally bound once — the emitter keeps the reference it needs
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [reload]);
+
+  const loading = loadingPatients;
 
   useEffect(() => {
     if (location.state?.focusSearch && searchRef.current) {
@@ -87,6 +101,8 @@ export default function Patients() {
     });
   }, [appointments, search, statusFilter, dateFrom, dateTo, serviceFilters]);
 
+  const hasActiveFilters = Boolean(search || statusFilter || dateFrom || dateTo || serviceFilters.length > 0 || doctorFilter);
+
   const groups = useMemo(() => {
     const byPerson = new Map();
     for (const appt of filtered) {
@@ -101,7 +117,7 @@ export default function Patients() {
         phone_number: appts[0].phone_number || '',
         appointments: appts,
         representative: pickRepresentative(appts),
-        balance: appts.reduce((s, a) => s + ((a.price || 0) - (a.amount_paid || 0)), 0),
+        balance: outstandingTotal(appts),
       });
     }
     list.sort((a, b) => {
@@ -109,8 +125,33 @@ export default function Patients() {
         .localeCompare(b.representative.appointment_date + b.representative.appointment_time);
       return sortOrder === 'farthest' ? -cmp : cmp;
     });
+    if (!hasActiveFilters) {
+      const coveredKeys = new Set(list.map(g => personKey({ name: g.name, phone_number: g.phone_number })));
+      for (const p of patients) {
+        const key = personKey(p);
+        if (coveredKeys.has(key)) continue;
+        coveredKeys.add(key);
+        list.push({
+          name: p.name || 'Unknown',
+          phone_number: p.phone_number || '',
+          appointments: [],
+          representative: {
+            appointment_id: `__new__${p.id}`,
+            patient_id: p.id,
+            clinic_id: clinicId,
+            name: p.name || 'Unknown',
+            phone_number: p.phone_number || '',
+            appointment_date: '',
+            appointment_time: '',
+            status: '',
+            service_requested: '',
+          },
+          balance: 0,
+        });
+      }
+    }
     return list;
-  }, [filtered, sortOrder]);
+  }, [filtered, sortOrder, patients, hasActiveFilters, clinicId]);
 
   const clearFilters = useCallback(() => {
     setStatusFilter('');
@@ -164,9 +205,13 @@ export default function Patients() {
     const rows = filtered.map(a => [
       a.name, a.phone_number, a.appointment_date, a.appointment_time,
       a.status, getServiceName(a.service_requested) || a.service_requested, a.price || 0, a.amount_paid || 0,
-      (a.price || 0) - (a.amount_paid || 0),
+      outstandingOf(a),
     ]);
-    const csv = [headers, ...rows].map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const csv = [headers, ...rows].map(r => r.map(c => {
+      let s = String(c);
+      if (/^[=+\-@\t\r\n]/.test(s)) s = `'${s}`;
+      return `"${s.replace(/"/g, '""')}"`;
+    }).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -192,7 +237,17 @@ export default function Patients() {
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <h1 className="text-xl font-bold text-[#1C1C1E] dark:text-gray-100">{t('nav.patients')}</h1>
-        <span className="text-xs text-gray-400 dark:text-gray-500">{groups.length} {t('patients.count')}</span>
+        <div className="flex items-center gap-3">
+          <span className="text-xs text-gray-400 dark:text-gray-500">{groups.length} {t('patients.count')}</span>
+          <motion.button
+            onClick={() => setShowAddPatient(true)}
+            {...(!reduced ? { whileTap: { scale: 0.97 } } : {})}
+            className="px-4 py-2 bg-green-600 hover:bg-green-700 text-white text-sm font-medium rounded-xl transition-colors flex items-center gap-2 cursor-pointer"
+          >
+            <span className="text-base leading-none">+</span>
+            {t('patients.addPatient')}
+          </motion.button>
+        </div>
       </div>
 
       <div className="flex flex-wrap gap-3 items-start">
@@ -379,6 +434,29 @@ export default function Patients() {
           appointment={selectedAppt}
           onClose={() => setSelectedAppt(null)}
           onUpdate={() => { reload(); setSelectedAppt(null); }}
+        />
+      )}
+
+      {showAddPatient && (
+        <AddPatientModal
+          onClose={() => setShowAddPatient(false)}
+          onSaved={(patient) => {
+            setShowAddPatient(false);
+            if (patient?.id) {
+              setSelectedAppt({
+                appointment_id: `__new__${patient.id}`,
+                patient_id: patient.id,
+                clinic_id: clinicId,
+                name: patient.name || 'Unknown',
+                phone_number: patient.phone_number || '',
+                appointment_date: '',
+                appointment_time: '',
+                status: '',
+                service_requested: '',
+              });
+            }
+            reload();
+          }}
         />
       )}
     </div>

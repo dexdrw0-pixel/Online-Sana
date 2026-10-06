@@ -111,6 +111,7 @@
     "save": "حفظ",
     "cancel": "إلغاء",
     "confirm": "تأكيد",
+    "retry": "إعادة المحاولة",
     "delete": "حذف",
     "edit": "تعديل",
     "close": "إغلاق",
@@ -124,6 +125,8 @@
     "today": "اليوم",
     "confirmTitle": "هل أنت متأكد؟",
     "allStatuses": "جميع الحالات",
+    "allDates": "كل التواريخ",
+    "clearDate": "مسح التاريخ",
     "nearestAppt": "الأقرب موعداً",
     "farthestAppt": "الأبعد موعداً",
     "error": "خطأ",
@@ -220,7 +223,11 @@
     "openDay": "فتح مخطط اليوم",
     "moveToDoctor": "نقل إلى {{doctor}}",
     "undo": "تراجع",
-    "nDoctors": "{{count}} أطباء"
+    "nDoctors": "{{count}} أطباء",
+    "summaryTotal": "مواعيد الأسبوع",
+    "summaryRevenue": "مداخيل الأسبوع",
+    "summaryOutstanding": "مستحقات الأسبوع",
+    "summaryCancelled": "ملغاة الأسبوع"
   },
   "booking": {
     "title": "المريض",
@@ -242,8 +249,10 @@
     "title": "لوحة التحكم",
     "todayAppointments": "مواعيد اليوم",
     "weekRevenue": "إيرادات هذا الأسبوع",
+    "monthRevenue": "إيرادات هذا الشهر",
     "outstandingBalance": "الرصيد المستحق",
     "cancelledThisWeek": "ملغيات هذا الأسبوع",
+    "cancelledThisMonth": "ملغيات هذا الشهر",
     "upcomingAppointments": "المواعيد القادمة",
     "recentActivity": "النشاط الأخير",
     "quickActions": "إجراءات سريعة",
@@ -262,6 +271,7 @@
     "moderate": "متوسط",
     "busy": "مزدحم",
     "vsLastWeek": "مقارنة بالأسبوع الماضي",
+    "vsLastPeriod": "مقارنة بالفترة السابقة",
     "noUpcoming": "لا توجد مواعيد قادمة",
     "noUpcomingSubtext": "قم بجدولة موعد المريض التالي لرؤيته هنا.",
     "noActivity": "لا يوجد نشاط بعد",
@@ -308,7 +318,9 @@
     "price": "السعر",
     "amountPaid": "المبلغ المدفوع",
     "appointments": "موعد",
-    "selected": "محدد"
+    "selected": "محدد",
+    "addPatient": "إضافة مريض",
+    "added": "تمت إضافة المريض"
   },
   "settings": {
     "title": "الإعدادات",
@@ -429,7 +441,15 @@
     "actions": "الإجراءات",
     "color": "لون التقويم",
     "workingHours": "ساعات العمل",
-    "workingHoursHint": "اتركه فارغًا لاستخدام ساعات العيادة. انقر على يوم لتحديده كعطلة.",
+    "workingHoursHint": "حدّد دوام كل يوم. اليوم المُعطَّل يعني أن الطبيب لا يعمل في ذلك اليوم.",
+    "dayOff": "يوم عطلة",
+    "from": "من",
+    "to": "إلى",
+    "copyToAllDays": "تطبيق على كل الأيام",
+    "clear": "مسح",
+    "overnightHint": "إذا كان وقت الانتهاء أسبق من وقت البدء فذلك يعني أن الدوام ينتهي في اليوم الموالي.",
+    "hoursIncomplete": "أدخل وقت البدء والانتهاء ليوم {day}.",
+    "hoursIncompleteHint": "كل يوم عمل يحتاج إلى وقت بداية ونهاية.",
     "clinicHours": "ساعات العيادة"
   },
   "appointmentModal": {
@@ -727,6 +747,7 @@
   "treatmentPlan": {
     "newTitle": "خطة علاج جديدة",
     "editTitle": "خطة العلاج",
+    "loadError": "تعذر تحميل خطة العلاج هذه. ربما تم حذفها أو الخادم غير متاح.",
     "doctor": "الطبيب",
     "noDoctor": "بدون طبيب",
     "diagnosis": "التشخيص",

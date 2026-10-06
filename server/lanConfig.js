@@ -51,3 +51,27 @@ export function generatePairCode() {
   }
   return code;
 }
+
+// ── License ledger ─────────────────────────────────────────────────────────
+// Server-side record of license IDs that were genuinely provisioned on THIS
+// install, bound to the device fingerprint the renderer activated with.
+// POST /auth/license validates against this ledger (plus the clinics table)
+// instead of trusting an arbitrary client-supplied UUID. The ledger lives in
+// the same per-install config file as devices/pairing, so it survives a DB
+// reinstall and cannot be seeded over the network API.
+
+export function readLicensedClinics() {
+  const cfg = readLanConfig();
+  return Array.isArray(cfg?.licensedClinics) ? cfg.licensedClinics : [];
+}
+
+export function registerLicensedClinic(entry) {
+  const cfg = readLanConfig() || {};
+  const list = Array.isArray(cfg.licensedClinics) ? cfg.licensedClinics : [];
+  const idx = list.findIndex((e) => e?.license_id === entry.license_id);
+  if (idx >= 0) list[idx] = { ...list[idx], ...entry };
+  else list.push(entry);
+  cfg.licensedClinics = list;
+  writeLanConfig(cfg);
+  return entry;
+}

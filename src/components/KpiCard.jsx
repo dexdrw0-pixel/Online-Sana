@@ -10,29 +10,39 @@ const iconPaths = {
   packagex: 'M21 10V8a2 2 0 00-1-1.73l-7-4a2 2 0 00-2 0l-7 4A2 2 0 003 8v8a2 2 0 001 1.73l7 4a2 2 0 002 0l2-1.14M7.5 4.27l9 5.15M3.29 7L12 12l8.71-5M12 22V12m4.5 3.5l4 4m0-4l-4 4',
 };
 
-export default function KpiCard({ icon = 'calendar', label, value, change, color, valueClass }) {
+export default function KpiCard({ icon = 'calendar', label, value, change, color, valueClass, onClick }) {
   const isUp = change?.direction === 'up';
   const changeColor = isUp ? 'text-green-600 dark:text-green-400' : 'text-red-500 dark:text-red-400';
+  const changeBg = isUp ? 'bg-green-50 dark:bg-green-900/20' : 'bg-red-50 dark:bg-red-900/20';
 
-  return (
-    <div className="bg-white dark:bg-[#1A2235] rounded-2xl shadow-[0_2px_12px_rgba(0,0,0,0.06)] dark:shadow-none dark:border dark:border-gray-700/50 p-5">
-      <div className="flex items-start justify-between">
+  const content = (
+    <>
+      <div className="flex items-start justify-between gap-2 min-h-10">
         <div className="w-10 h-10 rounded-xl bg-[#4CD964]/10 dark:bg-[#6BD879]/10 flex items-center justify-center shrink-0">
           <svg className="w-5 h-5 text-[#4CD964] dark:text-[#6BD879]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d={iconPaths[icon] || iconPaths.calendar} />
           </svg>
         </div>
         {change && (
-          <span className={`inline-flex items-center gap-0.5 text-xs font-medium px-1.5 py-0.5 rounded-full ${changeColor} bg-${isUp ? 'green' : 'red'}-50 dark:bg-${isUp ? 'green' : 'red'}-900/20`}>
-            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <span className={`inline-flex items-center gap-0.5 text-xs font-medium px-1.5 py-0.5 rounded-full max-w-[60%] truncate ${changeColor} ${changeBg}`}>
+            <svg className="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={isUp ? 'M5 10l7-7m0 0l7 7m-7-7v18' : 'M19 14l-7 7m0 0l-7-7m7 7V3'} />
             </svg>
             {change.display || `${change.value}%`}
           </span>
         )}
       </div>
-      <p className="text-xs font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider mt-3">{label}</p>
-      <p className={`text-2xl font-bold mt-1 ${valueClass || ''}`} style={{ color: valueClass ? undefined : (color || undefined) }}>{value}</p>
-    </div>
+      <p className="text-xs font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider truncate mt-3">{label}</p>
+      <p className={`text-2xl font-bold mt-1 truncate ${valueClass || ''}`} style={{ color: valueClass ? undefined : (color || undefined) }}>{value}</p>
+    </>
   );
+
+  const cls = `bg-white dark:bg-[#1A2235] rounded-2xl shadow-[0_2px_12px_rgba(0,0,0,0.06)] dark:shadow-none dark:border dark:border-gray-700/50 p-5 ${
+    onClick ? 'w-full text-left transition-colors hover:bg-gray-50 dark:hover:bg-[#0F1420] cursor-pointer' : ''
+  }`;
+
+  if (onClick) {
+    return <button type="button" className={cls} onClick={onClick}>{content}</button>;
+  }
+  return <div className={cls}>{content}</div>;
 }

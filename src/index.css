@@ -47,6 +47,15 @@ body {
   background: #F5F4F0;
 }
 
+input, textarea {
+  caret-color: #374151;
+}
+
+html.dark input,
+html.dark textarea {
+  caret-color: #e5e7eb;
+}
+
 html.dark body {
   background: #0a0f1a;
 }

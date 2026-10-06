@@ -111,6 +111,7 @@
     "save": "Save",
     "cancel": "Cancel",
     "confirm": "Confirm",
+    "retry": "Retry",
     "delete": "Delete",
     "edit": "Edit",
     "close": "Close",
@@ -124,6 +125,8 @@
     "today": "Today",
     "confirmTitle": "Are you sure?",
     "allStatuses": "All Statuses",
+    "allDates": "All dates",
+    "clearDate": "Clear date",
     "nearestAppt": "Nearest appointment",
     "farthestAppt": "Farthest appointment",
     "error": "Error",
@@ -220,7 +223,11 @@
     "openDay": "Open day planner",
     "moveToDoctor": "Move to {{doctor}}",
     "undo": "Undo",
-    "nDoctors": "{{count}} doctors"
+    "nDoctors": "{{count}} doctors",
+    "summaryTotal": "Week appointments",
+    "summaryRevenue": "Week revenue",
+    "summaryOutstanding": "Week outstanding",
+    "summaryCancelled": "Week cancelled"
   },
   "booking": {
     "title": "Patient",
@@ -242,8 +249,10 @@
     "title": "Dashboard",
     "todayAppointments": "Today's Appointments",
     "weekRevenue": "This Week's Revenue",
+    "monthRevenue": "This Month's Revenue",
     "outstandingBalance": "Outstanding Balance",
     "cancelledThisWeek": "Cancelled This Week",
+    "cancelledThisMonth": "Cancelled This Month",
     "upcomingAppointments": "Upcoming Appointments",
     "recentActivity": "Recent Activity",
     "quickActions": "Quick Actions",
@@ -262,6 +271,7 @@
     "moderate": "Moderate",
     "busy": "Busy",
     "vsLastWeek": "vs last week",
+    "vsLastPeriod": "vs last period",
     "noUpcoming": "No upcoming appointments",
     "noUpcomingSubtext": "Schedule your next patient appointment to see it here.",
     "noActivity": "No activity yet",
@@ -308,7 +318,9 @@
     "price": "Price",
     "amountPaid": "Amount Paid",
     "appointments": "appointments",
-    "selected": "selected"
+    "selected": "selected",
+    "addPatient": "Add Patient",
+    "added": "Patient added"
   },
   "settings": {
     "title": "Settings",
@@ -429,7 +441,15 @@
     "actions": "Actions",
     "color": "Calendar color",
     "workingHours": "Working hours",
-    "workingHoursHint": "Leave empty to use clinic hours. Tap a day to mark it off.",
+    "workingHoursHint": "Set each day's shift. A day switched off means the doctor doesn't work that day.",
+    "dayOff": "Day off",
+    "from": "from",
+    "to": "to",
+    "copyToAllDays": "Copy to all days",
+    "clear": "Clear",
+    "overnightHint": "A close time earlier than the open time counts as ending the next day.",
+    "hoursIncomplete": "Enter both a start and an end time for {day}.",
+    "hoursIncompleteHint": "Every working day needs a start and an end time.",
     "clinicHours": "Clinic hours"
   },
   "appointmentModal": {
@@ -727,6 +747,7 @@
   "treatmentPlan": {
     "newTitle": "New treatment plan",
     "editTitle": "Treatment plan",
+    "loadError": "Could not load this treatment plan. It may have been deleted or the server is unreachable.",
     "doctor": "Doctor",
     "noDoctor": "No doctor",
     "diagnosis": "Diagnosis",

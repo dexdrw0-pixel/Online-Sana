@@ -96,7 +96,18 @@ export async function findOrCreatePatient({ clinic_id, name, phone }) {
     method: 'POST',
     body: { clinic_id, name, phone },
   });
+  emitDataChanged();
   return data;
+}
+
+export async function fetchPatients() {
+  try {
+    const data = await apiFetch('/patients');
+    return Array.isArray(data) ? data : [];
+  } catch (err) {
+    console.error('[fetchPatients]', err.message);
+    return [];
+  }
 }
 
 export async function searchPatients({ clinic_id, query }) {
@@ -136,6 +147,7 @@ export async function bookAppointment({ p_clinic_id, p_doctor_id, p_name, p_phon
         p_duration: p_duration ?? null,
       },
     });
+        emitDataChanged();
     return {
       appointment_id: rpcResult.appointment_id,
       patient_id: rpcResult.patient_id,
@@ -186,6 +198,7 @@ export async function updatePatient(patientId, { name, phone_number, notes }) {
   if (notes !== undefined) updates.notes = notes;
   if (Object.keys(updates).length === 0) return;
   await apiFetch(`/patients/${patientId}`, { method: 'PATCH', body: updates });
+  emitDataChanged();
 }
 
 export async function updatePatientNotes(patientId, notes) {
@@ -194,6 +207,7 @@ export async function updatePatientNotes(patientId, notes) {
 
 export async function cancelAppointment(appointmentId) {
   const data = await apiFetch(`/appointments/${appointmentId}/cancel`, { method: 'POST' });
+  emitDataChanged();
   return data;
 }
 
@@ -216,6 +230,7 @@ export async function createTreatmentPlan({ patient_id, clinic_id, doctor_id, di
     method: 'POST',
     body: { doctor_id, diagnosis, procedures, status, notes },
   });
+  emitDataChanged();
   return data;
 }
 
@@ -225,11 +240,13 @@ export async function updateTreatmentPlan(planId, updates) {
     if (updates[key] !== undefined) editable[key] = updates[key];
   }
   const data = await apiFetch(`/patients/plans/${planId}`, { method: 'PATCH', body: editable });
+  emitDataChanged();
   return data;
 }
 
 export async function deleteTreatmentPlan(planId) {
   await apiFetch(`/patients/plans/${planId}`, { method: 'DELETE' });
+  emitDataChanged();
 }
 
 // ─── Patient Notes ──────────────────────────────────────────────────────────
@@ -251,16 +268,19 @@ export async function createPatientNote({ patient_id, clinic_id, doctor_id, note
     method: 'POST',
     body: { doctor_id, note_text },
   });
+  emitDataChanged();
   return data;
 }
 
 export async function updatePatientNote(noteId, { note_text }) {
   const data = await apiFetch(`/patients/notes/${noteId}`, { method: 'PATCH', body: { note_text } });
+  emitDataChanged();
   return data;
 }
 
 export async function deletePatientNote(noteId) {
   await apiFetch(`/patients/notes/${noteId}`, { method: 'DELETE' });
+  emitDataChanged();
 }
 
 // ─── Patient Files ──────────────────────────────────────────────────────────
@@ -283,6 +303,7 @@ export async function uploadPatientFile(patientId, file) {
   const formData = new FormData();
   formData.append('file', file);
   const data = await apiFetch(`/patients/${patientId}/files`, { method: 'POST', formData });
+  emitDataChanged();
   return data.path;
 }
 
@@ -305,16 +326,22 @@ export async function deletePatientFileStorage() {
 export async function fetchPatientFiles(patientIds) {
   const ids = toPatientIds(patientIds).filter(Boolean);
   if (ids.length === 0) return [];
-  const lists = await Promise.all(ids.map(id => apiFetch(`/patients/${id}/files`)));
-  const merged = lists.flat() || [];
-  const seen = new Set();
-  return merged
-    .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
-    .filter(f => (seen.has(f.id) ? false : (seen.add(f.id), true)));
+  try {
+    const lists = await Promise.all(ids.map(id => apiFetch(`/patients/${id}/files`)));
+    const merged = lists.flat() || [];
+    const seen = new Set();
+    return merged
+      .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
+      .filter(f => (seen.has(f.id) ? false : (seen.add(f.id), true)));
+  } catch (err) {
+    console.error('[fetchPatientFiles]', err.message);
+    return [];
+  }
 }
 
 export async function deletePatientFile(fileId) {
   await apiFetch(`/files/${fileId}`, { method: 'DELETE' });
+  emitDataChanged();
 }
 
 // ─── Appointments (update) ──────────────────────────────────────────────────
@@ -332,7 +359,9 @@ export async function updateAppointment({ p_appointment_id, p_date, p_time, p_do
   if (Object.keys(body).length === 0) return;
 
   try {
-    return await apiFetch(`/appointments/${p_appointment_id}`, { method: 'PATCH', body });
+    const data = await apiFetch(`/appointments/${p_appointment_id}`, { method: 'PATCH', body });
+    emitDataChanged();
+    return data;
   } catch (err) {
     if (err.status === 409) {
       throw { message: 'Slot unavailable', details: { conflict: true, ...(err.data?.details || {}) } };
@@ -355,6 +384,24 @@ export function emitPaymentsChanged() {
   for (const fn of paymentsChangedListeners) {
     try { fn(); } catch (err) { console.error('[emitPaymentsChanged]', err); }
   }
+  emitDataChanged();
+}
+
+// ─── Data changed (any mutation) ──────────────────────────────────────────
+// Broader bus: fired on ANY write (appointments, patients, plans, notes,
+// payments, inventory, files) so mounted dashboards/analytics and hooks can
+// refetch immediately instead of waiting for the next mount.
+const dataChangedListeners = new Set();
+
+export function onDataChanged(listener) {
+  dataChangedListeners.add(listener);
+  return () => dataChangedListeners.delete(listener);
+}
+
+export function emitDataChanged() {
+  for (const fn of dataChangedListeners) {
+    try { fn(); } catch (err) { console.error('[emitDataChanged]', err); }
+  }
 }
 
 export async function fetchPayments({ owner_type, owner_id, patient_id } = {}) {
@@ -375,11 +422,13 @@ export async function recordPayment({ owner_type, owner_id, appointment_id, amou
     method: 'POST',
     body: { owner_type, owner_id, appointment_id, amount, method, note, paid_at },
   });
+  emitDataChanged();
   return data;
 }
 
 export async function voidPayment(paymentId) {
   await apiFetch(`/payments/${paymentId}`, { method: 'DELETE' });
+  emitDataChanged();
 }
 
 export async function updatePayment(paymentId, { amount, method, note, paid_at }) {
@@ -389,7 +438,8 @@ export async function updatePayment(paymentId, { amount, method, note, paid_at }
   if (note !== undefined) body.note = note;
   if (paid_at !== undefined) body.paid_at = paid_at;
   if (Object.keys(body).length === 0) return;
-  return apiFetch(`/payments/${paymentId}`, { method: 'PATCH', body });
+  await apiFetch(`/payments/${paymentId}`, { method: 'PATCH', body });
+  emitDataChanged();
 }
 
 // ─── Availability & occupancy ─────────────────────────────────────────────
@@ -456,6 +506,7 @@ export async function createPlanFull({ patient_id, doctor_id, diagnosis, procedu
     method: 'POST',
     body: { patient_id, doctor_id, diagnosis, procedures, status, notes, items },
   });
+  emitDataChanged();
   return data;
 }
 
@@ -464,7 +515,9 @@ export async function updatePlanFull(planId, updates) {
   for (const key of ['diagnosis', 'procedures', 'status', 'notes', 'doctor_id', 'note']) {
     if (updates[key] !== undefined) editable[key] = updates[key];
   }
-  return apiFetch(`/plans/${planId}`, { method: 'PATCH', body: editable });
+  const data = await apiFetch(`/plans/${planId}`, { method: 'PATCH', body: editable });
+  emitDataChanged();
+  return data;
 }
 
 export async function fetchPlanHistory(planId) {
@@ -477,10 +530,12 @@ export async function fetchPlanHistory(planId) {
 }
 
 export async function addPlanItem(planId, { description, quantity, unit_price, discount_pct }) {
-  return apiFetch(`/plans/${planId}/items`, {
+  const data = await apiFetch(`/plans/${planId}/items`, {
     method: 'POST',
     body: { description, quantity, unit_price, discount_pct },
   });
+  emitDataChanged();
+  return data;
 }
 
 export async function updatePlanItem(itemId, updates) {
@@ -488,11 +543,14 @@ export async function updatePlanItem(itemId, updates) {
   for (const key of ['description', 'quantity', 'unit_price', 'discount_pct']) {
     if (updates[key] !== undefined) editable[key] = updates[key];
   }
-  return apiFetch(`/plans/items/${itemId}`, { method: 'PATCH', body: editable });
+  const data = await apiFetch(`/plans/items/${itemId}`, { method: 'PATCH', body: editable });
+  emitDataChanged();
+  return data;
 }
 
 export async function deletePlanItem(itemId) {
   await apiFetch(`/plans/items/${itemId}`, { method: 'DELETE' });
+  emitDataChanged();
 }
 
 // ─── Inventory ──────────────────────────────────────────────────────────────
@@ -512,7 +570,7 @@ export async function fetchInventoryItems(clinicId) {
 export async function createInventoryItem({ clinic_id, name, category, unit, quantity_on_hand, reorder_threshold, unit_cost, supplier, expiry_date }) {
   if (!clinic_id) throw new Error('clinic_id is required');
   if (!name?.trim()) throw new Error('name is required');
-  return apiFetch('/inventory/items', {
+  const data = await apiFetch('/inventory/items', {
     method: 'POST',
     body: {
       clinic_id,
@@ -526,11 +584,15 @@ export async function createInventoryItem({ clinic_id, name, category, unit, qua
       expiry_date: expiry_date || null,
     },
   });
+  emitDataChanged();
+  return data;
 }
 
 export async function updateInventoryItem(id, updates) {
   if (!id) throw new Error('item id is required');
-  return apiFetch(`/inventory/items/${id}`, { method: 'PATCH', body: updates });
+  const data = await apiFetch(`/inventory/items/${id}`, { method: 'PATCH', body: updates });
+  emitDataChanged();
+  return data;
 }
 
 export const INVENTORY_CHANGE_TYPES = ['restock', 'usage', 'adjustment', 'waste'];
@@ -544,8 +606,10 @@ export async function logInventoryTransaction({ clinic_id, item_id, change_type,
   }
   if (change_type === 'restock' && quantity_change <= 0) throw new Error('restock requires a positive quantity');
   if ((change_type === 'usage' || change_type === 'waste') && quantity_change >= 0) throw new Error('usage/waste requires a negative quantity');
-  return apiFetch('/inventory/transactions', {
+  const data = await apiFetch('/inventory/transactions', {
     method: 'POST',
     body: { clinic_id, item_id, change_type, quantity_change, note: note?.trim() || null },
   });
+  emitDataChanged();
+  return data;
 }

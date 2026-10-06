@@ -10,12 +10,35 @@ function useClickOutside(ref, handler) {
   }, [ref, handler]);
 }
 
+function parseTimeInput(text) {
+  const s = String(text || '').trim();
+  const m = s.match(/^([01]?\d|2[0-3]):([0-5]\d)$/);
+  if (!m) return null;
+  return `${String(+m[1]).padStart(2, '0')}:${m[2]}`;
+}
+
 export default function TimePicker({ value, onChange, className, placeholder, required, interval }) {
   const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState(value || '');
   const ref = useRef(null);
   const isRtl = typeof document !== 'undefined' && document.documentElement.dir === 'rtl';
 
-  useClickOutside(ref, () => setOpen(false));
+  useEffect(() => { setDraft(value || ''); }, [value]);
+
+  useClickOutside(ref, () => {
+    setOpen(false);
+    setDraft(value || '');
+  });
+
+  const commitDraft = () => {
+    const t = parseTimeInput(draft);
+    if (t) {
+      onChange(t);
+      setOpen(false);
+    } else {
+      setDraft(value || '');
+    }
+  };
 
   const step = interval || 30;
 
@@ -29,17 +52,25 @@ export default function TimePicker({ value, onChange, className, placeholder, re
     return list;
   }, [step]);
 
-  const displayValue = value || '';
-
   return (
     <div ref={ref} className="relative">
       <input
         type="text"
-        readOnly
-        value={displayValue}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
         onFocus={() => setOpen(true)}
+        onBlur={commitDraft}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            commitDraft();
+          } else if (e.key === 'Escape') {
+            setOpen(false);
+            setDraft(value || '');
+          }
+        }}
         placeholder={placeholder || 'HH:MM'}
-        className={className || 'w-full px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-[#0F1420] text-gray-800 dark:text-gray-100 focus:ring-2 focus:ring-green-500 outline-none cursor-pointer'}
+        className={className || 'w-full px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-[#0F1420] text-gray-800 dark:text-gray-100 focus:ring-2 focus:ring-green-500 outline-none'}
       />
       {open && (
         <div

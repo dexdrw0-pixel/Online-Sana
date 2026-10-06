@@ -1,12 +1,16 @@
-import { app, BrowserWindow, shell, ipcMain, dialog } from 'electron';
+import { app, BrowserWindow, shell, ipcMain, dialog, Menu } from 'electron';
 import path from 'node:path';
+import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { execFile, spawn } from 'node:child_process';
-import { bootEmbeddedDb, stopEmbeddedDb } from './server/provision.js';
+import { openDatabase } from './db/index.js';
+import { startHttpTransport } from './server/transport/http.js';
+import { registerIpcTransport } from './server/transport/ipc.js';
 import {
   readLanConfig,
   writeLanConfig,
   generatePairCode,
+  registerLicensedClinic,
 } from './server/lanConfig.js';
 import { startDiscoveryBeacon, scanForServers, localIPv4, DISCOVERY_PORT } from './server/discovery.js';
 import { scheduleBackups } from './server/backup.js';
@@ -25,8 +29,19 @@ const STARTUP_TIMEOUT_MS = 120_000;
 let mainWindow = null;
 let discoveryBeacon = null;
 let backupScheduler = null;
+let ipcTransport = null;
+let dbHandle = null;
+let httpTransport = null;
 let lastBootError = null;
 let bootInFlight = false;
+
+// The loading/error screen ships unpackaged at the repo root and packaged as
+// an extraResource under resourcesPath — one helper covers both.
+function loadingHtmlPath() {
+  return app.isPackaged
+    ? path.join(process.resourcesPath, 'loading.html')
+    : path.join(__dirname, 'loading.html');
+}
 
 // ── Persistent startup log ───────────────────────────────────────────────────
 // Lives in userData/logs/startup-<date>.log so a stuck first launch on a clean
@@ -156,8 +171,8 @@ function registerIpc() {
     booted: !lastBootError,
   }));
 
-  // Re-runs the whole boot from the visible error screen (idempotent — an
-  // already-initialized cluster is just `pg_ctl start`ed again).
+  // Re-runs the whole boot from the visible error screen. Idempotent — the
+  // schema is applied on every open and the port listener retries on conflict.
   ipcMain.handle('sana:retry-boot', async () => {
     if (bootInFlight || !mainWindow) return { ok: false, error: 'boot already in progress' };
     const cfg = readLanConfig() || {};
@@ -202,6 +217,34 @@ function registerIpc() {
       return { ok: false, error: err?.message || 'print failed' };
     } finally {
       if (!win.isDestroyed()) win.close();
+    }
+  });
+
+  // Records an activated license in the server-side ledger (app-config.json)
+  // BEFORE /auth/license is called over the network. This is the trusted seed
+  // for the mirror endpoint: it only ever accepts license IDs the embedded
+  // app itself registered here — a raw HTTP call with an arbitrary UUID can
+  // never mint a session.
+  ipcMain.handle('sana:register-license', async (_event, payload) => {
+    const licenseId = String(payload?.license_id || '').trim();
+    const fingerprint = String(payload?.fingerprint || '').trim();
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!uuidRe.test(licenseId) || fingerprint.length < 16) {
+      return { ok: false, error: 'invalid license or fingerprint' };
+    }
+    try {
+      registerLicensedClinic({
+        license_id: licenseId,
+        fingerprint,
+        clinic_name: String(payload.clinic_name || '').trim() || null,
+        owner_name: String(payload.owner_name || '').trim() || null,
+        plan: payload.plan === 'premium' ? 'premium' : 'basic',
+      });
+      slog.log('license registered:', licenseId);
+      return { ok: true };
+    } catch (err) {
+      slog.error('register-license failed:', err?.message);
+      return { ok: false, error: err?.message || 'failed to register license' };
     }
   });
 }
@@ -269,31 +312,76 @@ async function ensureFirewallRules() {
 }
 
 // ── Local API server ─────────────────────────────────────────────────────────
-// In packaged builds the dashboard owns its database too: a bundled PostgreSQL
-// cluster is provisioned inside the per-user data dir, then the Express server
-// runs directly in the Electron main process. In dev the server + external
-// PostgreSQL are started separately via `npm run server`.
-async function startLocalServer(bindHost) {
-  await loadBundledEnv();
+// The dashboard owns its database as a single SQLite file in the per-user data
+// dir (no server process, no postgres). The HTTP transport runs directly in the
+// Electron main process and is the renderer's API during Phase 3 (the IPC
+// transport is registered alongside and switch over happens in Phase 4).
+//
+// startLocalServer is idempotent: it tears down any previous listener/DB first,
+// so a failed boot followed by Retry (or a mode relaunch) can never double-bind
+// the API port or leak an open database handle.
+function stopLocalServer() {
+  ipcTransport?.remove?.();
+  ipcTransport = null;
+  try {
+    httpTransport?.shutdown?.();
+  } catch {
+    /* best effort */
+  }
+  httpTransport = null;
+  try {
+    dbHandle?.close?.();
+  } catch {
+    /* best effort */
+  }
+  dbHandle = null;
+}
 
+async function startLocalServer(bindHost) {
+  stopLocalServer();
   const userData = app.getPath('userData');
-  process.env.DATA_DIR = process.env.DATA_DIR || path.join(userData, 'data');
+  const dataDir = path.join(userData, 'data');
+  // All writable app data lives under userData/data and must never resolve
+  // inside the archive. Point SANA_DB_DIR (db/index.js dataDir() -> SQLite +
+  // patient_files) and DATA_DIR (server/backup.js) at the same place. Without
+  // SANA_DB_DIR set, dataDir() falls back to APP_ROOT/.sana-db, which in a
+  // packaged build is app.asar/.sana-db — a path whose app.asar component is a
+  // regular FILE, so any mkdirSync/open beneath it fails with ENOTDIR.
+  process.env.SANA_DB_DIR = process.env.SANA_DB_DIR || dataDir;
+  process.env.DATA_DIR = process.env.DATA_DIR || dataDir;
+  fs.mkdirSync(dataDir, { recursive: true });
   process.env.API_PORT = String(API_PORT);
   process.env.API_HOST = bindHost;
+  process.env.SANA_MODE = process.env.SANA_MODE || 'single';
 
-  // The embedded cluster owns the connection — never inherit .env's URL.
-  delete process.env.DATABASE_URL;
-  const db = await bootEmbeddedDb({
-    dataDir: path.join(userData, 'pgdata'),
-    configFile: path.join(userData, 'db-config.json'),
-    logger: slog,
+  const sqlitePath = path.join(userData, 'data', 'sana.sqlite');
+  const logger = (msg) => slog.log(String(msg).replace(/\s+/g, ' '));
+  dbHandle = openDatabase({ file: sqlitePath, logger });
+  slog.log(`SQLite open: ${sqlitePath}`);
+  slog.log(`data dir: ${dataDir}`);
+
+  const mode = process.env.SANA_MODE;
+  const cfg = readLanConfig() || {};
+  const ctx = {
+    serverMode: mode,
+    port: API_PORT,
+    hostname: localIPv4(),
+    serverId: cfg.serverId || null,
+    clinicName: cfg.clinicName || null,
+    pairingCode: cfg.pairingCode || null,
+  };
+
+  httpTransport = startHttpTransport({
+    db: dbHandle,
+    ctx,
+    host: bindHost,
+    port: API_PORT,
+    logger: (msg) => slog.log(String(msg)),
   });
-  process.env.DATABASE_URL = db.url;
-  slog.log(`embedded PostgreSQL ready: 127.0.0.1:${db.port} (data dir ${db.dataDir})`);
+  ipcTransport = registerIpcTransport({ db: dbHandle, ctx, logger: slog });
 
-  await import('./server/index.js');
   await waitForApi(API_PORT, 30_000);
-  slog.log(`API server healthy: http://127.0.0.1:${API_PORT}/api/health`);
+  slog.log(`API healthy: http://127.0.0.1:${API_PORT}/api/health`);
 }
 
 // Simple loopback health poll so the renderer never mounts against a half-open
@@ -314,38 +402,6 @@ async function waitForApi(port, timeoutMs) {
     if (await attempt()) return;
     if (Date.now() > deadline) throw new Error(`API server did not become healthy on port ${port}`);
     await new Promise((r) => setTimeout(r, 250));
-  }
-}
-
-// The *.env bundled with the app carries the server-only vars. DATA_DIR and
-// DATABASE_URL are owned by the embedded provisioning and are never imported
-// from the file. Vite's VITE_* renderer vars are stripped too. Already-present
-// env vars win, so an operator-supplied configuration takes precedence.
-async function loadBundledEnv() {
-  try {
-    const fs = await import('node:fs');
-    const raw = fs.readFileSync(path.join(__dirname, '.env'), 'utf8');
-    for (const line of raw.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (
-        !trimmed ||
-        trimmed.startsWith('#') ||
-        trimmed.startsWith('VITE_') ||
-        trimmed.startsWith('DATABASE_URL') ||
-        trimmed.startsWith('DATA_DIR') ||
-        trimmed.startsWith('SANA_')
-      ) {
-        continue;
-      }
-      const eq = trimmed.indexOf('=');
-      if (eq < 0) continue;
-      const key = trimmed.slice(0, eq).trim();
-      const value = trimmed.slice(eq + 1).trim();
-      if (!key || process.env[key] !== undefined) continue;
-      process.env[key] = value;
-    }
-  } catch (err) {
-    console.warn('[sana] no bundled .env found:', err?.message);
   }
 }
 
@@ -386,6 +442,7 @@ async function createWindow() {
     minWidth: 960,
     minHeight: 600,
     show: false,
+    autoHideMenuBar: true,
     backgroundColor: '#0a0f1a',
     title: 'Sana — Clinic Dashboard',
     webPreferences: {
@@ -407,7 +464,25 @@ async function createWindow() {
   });
 
   if (isDev) {
-    await mainWindow.loadURL(VITE_DEV_SERVER_URL);
+    // Dev mode still owns its database: `npm run electron:*` loads the Vite
+    // dev server, so we boot the embedded SQLite + HTTP transport the same way
+    // the packaged app does, then load the dev URL instead of dist/index.html.
+    // LAN client machines keep no local server (the renderer reaches the clinic
+    // server over the network and the UI owns health gating).
+    if (mode === 'client') {
+      await mainWindow.loadURL(VITE_DEV_SERVER_URL);
+      return;
+    }
+    bootInFlight = true;
+    try {
+      await bootWithTimeout(mainWindow, mode || 'single');
+      lastBootError = null;
+    } catch (err) {
+      lastBootError = err?.message || String(err);
+      await showBootError(mainWindow, err);
+    } finally {
+      bootInFlight = false;
+    }
     return;
   }
 
@@ -443,10 +518,10 @@ async function createWindow() {
 }
 
 // server | single boot, idempotent. Called from createWindow and from the
-// loading screen's Retry button. Distinguish "already running from an earlier
-// attempt" is handled inside bootEmbeddedDb (reuses the initialized cluster).
+// loading screen's Retry button. SQLite open + transport start are cheap and
+// safe to re-run (schema apply is idempotent).
 async function runBoot(mainWindow, mode) {
-  await mainWindow.loadFile(path.join(process.resourcesPath, 'loading.html'));
+  await mainWindow.loadFile(loadingHtmlPath());
 
   const bindHost = mode === 'server' ? '0.0.0.0' : '127.0.0.1';
   process.env.SANA_MODE = mode;
@@ -454,23 +529,34 @@ async function runBoot(mainWindow, mode) {
 
   if (mode === 'server') {
     startDiscoveryWithName();
-    backupScheduler = scheduleBackups();
+    backupScheduler = scheduleBackups(dbHandle, { logger: slog });
     applyAutostart(mode, readLanConfig()?.autostart);
     // Fire-and-forget: open ports in Windows Firewall if not already present.
     // The prompt is only shown once (on first server setup).
     void ensureFirewallRules();
+  } else {
+    // Single-user machines also keep a rotating snapshot, off by default.
+    if (process.env.SANA_BACKUPS !== '0') {
+      backupScheduler = scheduleBackups(dbHandle, { logger: slog });
+    }
   }
 
-  await mainWindow.loadFile(path.join(__dirname, 'dist', 'index.html'));
-  slog.log('SPA mounted (dist/index.html)');
+  if (isDev) {
+    await mainWindow.loadURL(VITE_DEV_SERVER_URL);
+    slog.log('SPA mounted (vite dev)');
+  } else {
+    await mainWindow.loadFile(path.join(__dirname, 'dist', 'index.html'));
+    slog.log('SPA mounted (dist/index.html)');
+  }
 }
 
 // Hard watchdog: even a wedged initdb/pg_ctl must end in a visible error, not
 // an eternal spinner. Transient first-attempt failures (AV warm-up, port
 // release timing, orphan reuse) are retried silently before any error screen —
-// on a clean PC the first launch must not look broken.
-const BOOT_RETRY_ATTEMPTS = 3;
-const BOOT_RETRY_DELAY_MS = 1500;
+// on a clean PC the first launch must not look broken. Retries are generous so
+// the "couldn't start" screen only appears after a genuinely sustained failure.
+const BOOT_RETRY_ATTEMPTS = 8;
+const BOOT_RETRY_DELAY_MS = 3000;
 async function bootWithTimeout(mainWindow, mode) {
   let lastErr = null;
   for (let attempt = 1; attempt <= BOOT_RETRY_ATTEMPTS; attempt += 1) {
@@ -508,7 +594,7 @@ async function showBootError(mainWindow, err) {
   const msg = err?.message || String(err || 'Unknown startup error');
   slog.error('boot failed:', err?.stack || msg);
   try {
-    await mainWindow.loadFile(path.join(process.resourcesPath, 'loading.html'), {
+    await mainWindow.loadFile(loadingHtmlPath(), {
       query: {
         error: encodeURIComponent(msg),
         logfile: encodeURIComponent(slog.file || ''),
@@ -522,6 +608,9 @@ async function showBootError(mainWindow, err) {
 
 app.whenReady().then(() => {
   registerIpc();
+  // Always remove the native application menu (File, View, ...). The app is
+  // fully self-contained and the menu bar is never needed.
+  Menu.setApplicationMenu(null);
   createWindow();
 
   app.on('activate', () => {
@@ -533,9 +622,19 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 
-// Stop the embedded PostgreSQL cleanly with the app.
+// Stop transports and close the SQLite database cleanly with the app.
 app.on('will-quit', () => {
   discoveryBeacon?.close();
-  backupScheduler?.stop();
-  stopEmbeddedDb();
+  backupScheduler?.stop?.();
+  ipcTransport?.remove?.();
+  try {
+    httpTransport?.shutdown?.();
+  } catch {
+    /* best effort */
+  }
+  try {
+    dbHandle?.close?.();
+  } catch {
+    /* best effort */
+  }
 });

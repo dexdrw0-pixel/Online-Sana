@@ -37,4 +37,9 @@ contextBridge.exposeInMainWorld('sanaDesktop', {
 
   // Offline document printing: self-contained HTML -> PDF file (save dialog).
   printPdf: (payload) => ipcRenderer.invoke('sana:print-pdf', payload),
+
+  // Records an activated license in the server-side on-disk ledger so
+  // POST /api/auth/license will accept it (the HTTP endpoint only mirrors
+  // licenses provisioned for this install). No-op on invalid input.
+  registerLicense: (payload) => ipcRenderer.invoke('sana:register-license', payload),
 });

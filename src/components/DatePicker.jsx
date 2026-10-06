@@ -18,14 +18,58 @@ function useClickOutside(ref, handler) {
   }, [ref, handler]);
 }
 
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+function formatDate(dt) {
+  return `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+}
+
+function parseDateInput(text) {
+  const s = String(text || '').trim();
+  if (!s) return null;
+  const iso = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  if (iso) {
+    const y = +iso[1], m = +iso[2], d = +iso[3];
+    const dt = new Date(y, m - 1, d);
+    if (dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d) return formatDate(dt);
+    return null;
+  }
+  const rev = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+  if (rev) {
+    const d = +rev[1], m = +rev[2], y = +rev[3];
+    const dt = new Date(y, m - 1, d);
+    if (dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d) return formatDate(dt);
+    return null;
+  }
+  return null;
+}
+
 export default function DatePicker({ value, onChange, className, placeholder, required }) {
   const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState(value || '');
   const parsed = useMemo(() => value ? new Date(value + 'T00:00:00') : null, [value]);
   const [viewDate, setViewDate] = useState(() => parsed || new Date());
   const ref = useRef(null);
   const isRtl = typeof document !== 'undefined' && document.documentElement.dir === 'rtl';
 
-  useClickOutside(ref, () => setOpen(false));
+  useEffect(() => { setDraft(value || ''); }, [value]);
+
+  useClickOutside(ref, () => {
+    setOpen(false);
+    setDraft(value || '');
+  });
+
+  const commitDraft = () => {
+    const iso = parseDateInput(draft);
+    if (iso) {
+      onChange(iso);
+      setOpen(false);
+    } else {
+      setDraft(value || '');
+    }
+  };
 
   const year = viewDate.getFullYear();
   const month = viewDate.getMonth();
@@ -67,22 +111,30 @@ export default function DatePicker({ value, onChange, className, placeholder, re
   const prevMonth = () => setViewDate(new Date(year, month - 1, 1));
   const nextMonth = () => setViewDate(new Date(year, month + 1, 1));
 
-  const displayValue = value || '';
-
   const dayHeaders = isRtl ? DAYS_RTL : DAYS;
 
   return (
     <div ref={ref} className="relative">
       <input
         type="text"
-        readOnly
-        value={displayValue}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
         onFocus={() => {
           if (parsed) setViewDate(parsed);
           setOpen(true);
         }}
+        onBlur={commitDraft}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            commitDraft();
+          } else if (e.key === 'Escape') {
+            setOpen(false);
+            setDraft(value || '');
+          }
+        }}
         placeholder={placeholder || 'YYYY-MM-DD'}
-        className={className || 'w-full px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-[#0F1420] text-gray-800 dark:text-gray-100 focus:ring-2 focus:ring-green-500 outline-none cursor-pointer'}
+        className={className || 'w-full px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-[#0F1420] text-gray-800 dark:text-gray-100 focus:ring-2 focus:ring-green-500 outline-none'}
       />
       {open && (
         <div

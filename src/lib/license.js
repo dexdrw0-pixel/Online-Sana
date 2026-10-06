@@ -156,6 +156,20 @@ export function licenseErrorMessage(code, fallback = 'Activation failed. Please 
 // idempotent by license_id, so healing a lost session is a single call.
 
 export async function establishLocalSession({ licenseId, clinicName, ownerName, plan }) {
+  const deviceFingerprint = getDeviceFingerprint();
+  // In Electron, record the activated license in the server's on-disk ledger
+  // BEFORE the network call: the HTTP endpoint only mirrors/repairs licenses
+  // it can tie to this install, so the embedded app seeds it through the
+  // main-process channel (not over the network API).
+  if (typeof window !== 'undefined' && window.sanaDesktop?.registerLicense) {
+    await window.sanaDesktop.registerLicense({
+      license_id: licenseId,
+      fingerprint: deviceFingerprint,
+      clinic_name: clinicName,
+      owner_name: ownerName,
+      plan: plan ?? null,
+    });
+  }
   const data = await apiFetch('/auth/license', {
     method: 'POST',
     body: {
@@ -163,6 +177,7 @@ export async function establishLocalSession({ licenseId, clinicName, ownerName, 
       clinic_name: clinicName,
       owner_name: ownerName,
       plan: plan ?? null,
+      device_fingerprint: deviceFingerprint,
     },
   });
   if (!data?.token || !data?.clinic) {

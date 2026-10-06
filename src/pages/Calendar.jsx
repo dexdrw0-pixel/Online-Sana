@@ -2,12 +2,14 @@ import { useState, useMemo, useCallback, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
 import { DndContext, useDraggable, useDroppable, PointerSensor, useSensor, useSensors } from '@dnd-kit/core';
-import { useAppointments } from '../hooks/useAppointments';
+import { useClinicStats } from '../context/StatsContext';
 import { useAuth } from '../context/AuthContext';
+import { apiFetch } from '../lib/apiClient';
 import { updateAppointment } from '../api';
 import { pushNotification } from '../hooks/useNotifications';
 import AppointmentModal from '../components/AppointmentModal';
 import BookAppointmentFlow from '../components/BookAppointmentFlow';
+import DatePicker from '../components/DatePicker';
 import DragConfirmModal from '../components/DragConfirmModal';
 import AppointmentQuickActions from '../components/AppointmentQuickActions';
 import FindSlotModal from '../components/FindSlotModal';
@@ -15,8 +17,10 @@ import PlanningView from '../components/PlanningView';
 import PatientProfile from '../components/PatientProfile';
 import { useReducedMotion } from '../lib/motion';
 import { getDoctors, getDoctorForAppointment, fetchDoctors, ATTENDANCE_OPTIONS } from '../data/doctorsData';
+import { getWeekRange, getMonthRange, parseAppointmentDate, shiftDays } from '../utils/dates';
 import { getServiceName, fetchServices } from '../data/servicesData';
-import { appointmentDuration, workingWindow } from '../lib/planning';
+import { formatCurrency } from '../utils/formatCurrency';
+import { appointmentDuration, workingWindow, windowBounds } from '../lib/planning';
 import toast from 'react-hot-toast';
 
 const SLOT_DURATIONS = [15, 30, 60];
@@ -45,9 +49,6 @@ function addMinutes(time, min) {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }
 
-function snapDown(min, step) { return Math.floor(min / step) * step; }
-function snapUp(min, step) { return Math.ceil(min / step) * step; }
-
 function formatHour(hour, t) {
   const am = t?.('calendar.am') || 'AM';
   const pm = t?.('calendar.pm') || 'PM';
@@ -57,28 +58,33 @@ function formatHour(hour, t) {
   return `${hour - 12} ${pm}`;
 }
 
+// The Calendar week view uses the SAME helper as the stats layer, so the week
+// it draws and the week Dashboard/Analytics count are identical (Sun→Sat,
+// local calendar dates, both ends inclusive).
 function getWeekDays(date) {
-  const start = new Date(date);
-  start.setDate(start.getDate() - start.getDay());
-  start.setHours(0, 0, 0, 0);
-  return Array.from({ length: 7 }, (_, i) => {
-    const d = new Date(start);
-    d.setDate(start.getDate() + i);
-    return d;
-  });
+  const { start, end } = getWeekRange(date);
+  const days = [];
+  let cursor = parseAppointmentDate(start);
+  const last = parseAppointmentDate(end);
+  while (cursor && last && cursor <= last) {
+    days.push(new Date(cursor));
+    cursor = shiftDays(cursor, 1);
+  }
+  return days;
 }
 
 function getMonthDays(date) {
-  const year = date.getFullYear();
-  const month = date.getMonth();
-  const firstDay = new Date(year, month, 1);
-  const startPad = firstDay.getDay();
+  // Padded to whole Sun→Sat weeks. The padded cells can fall outside the month;
+  // the month-view filter below uses getMonthRange() so only real days of the
+  // month ever receive appointments.
+  const { start } = getMonthRange(date);
+  const startDate = parseAppointmentDate(start);
   const days = [];
-  const start = new Date(year, month, 1 - startPad);
+  const pad = startDate.getDay();
+  let cursor = shiftDays(startDate, -pad);
   for (let i = 0; i < 42; i++) {
-    const d = new Date(start);
-    d.setDate(start.getDate() + i);
-    days.push(d);
+    days.push(new Date(cursor));
+    cursor = shiftDays(cursor, 1);
   }
   return days;
 }
@@ -88,12 +94,6 @@ function fmtDate(d) {
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
-}
-
-function shiftDays(date, n) {
-  const d = new Date(date);
-  d.setDate(d.getDate() + n);
-  return d;
 }
 
 function isSameDay(a, b) {
@@ -169,7 +169,11 @@ function exportToCSV(appointments, filename = 'appointments.csv') {
     a.amount_paid || 0,
     a.doctor || getDoctorForAppointment(a)?.name,
   ]);
-  const csv = [headers, ...rows].map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+  const csv = [headers, ...rows].map(r => r.map(c => {
+    let s = String(c ?? '');
+    if (/^[=+\-@\t\r\n]/.test(s)) s = `'${s}`;
+    return `"${s.replace(/"/g, '""')}"`;
+  }).join(',')).join('\n');
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -212,8 +216,9 @@ function loadStoredFilters() {
 
 export default function CalendarPage() {
   const { t, i18n } = useTranslation();
-  const { appointments, loading, reload } = useAppointments();
-  const { clinic } = useAuth();
+  // Same dataset and same stats service as Dashboard/Analytics.
+  const { appointments, loading, reload, statsForRange } = useClinicStats();
+  const { clinic, clinicId } = useAuth();
   const [currentDate, setCurrentDate] = useState(new Date());
   const [view, setView] = useState('week');
   const [selectedAppt, setSelectedAppt] = useState(null);
@@ -302,27 +307,33 @@ export default function CalendarPage() {
     close: clinic?.business_hours_close || '18:00',
   }), [clinic?.business_hours_open, clinic?.business_hours_close]);
 
-  // Grid window = union of visible doctors' working hours, snapped to slots.
+  const [liveClinicHours, setLiveClinicHours] = useState(null);
+  useEffect(() => {
+    if (!clinicId) return;
+    let mounted = true;
+    apiFetch(`/clinics/${clinicId}`)
+      .then((data) => {
+        if (mounted && data) setLiveClinicHours({ open: data.business_hours_open, close: data.business_hours_close });
+      })
+      .catch(() => {});
+    return () => { mounted = false; };
+  }, [clinicId]);
+
+  // Grid window = the clinic's business hours saved in settings (fallback 08:00–18:00).
   const { viewStartMin, hours } = useMemo(() => {
-    let start = 6 * 60;
-    let end = 21 * 60;
-    if (visibleDoctors.length) {
-      let s = Infinity;
-      let e = -Infinity;
-      for (const doc of visibleDoctors) {
-        const w = workingWindow(doc, clinicHours);
-        s = Math.min(s, toMinutes(w.open));
-        e = Math.max(e, toMinutes(w.close));
-      }
-      if (Number.isFinite(s) && Number.isFinite(e) && e > s) {
-        start = Math.max(360, snapDown(s, slotDuration));
-        end = Math.min(1260, snapUp(e, slotDuration));
-      }
+    const clinicHoursResolved = liveClinicHours || clinicHours;
+    const clinicStart = toMinutes(clinicHoursResolved.open);
+    const clinicEnd = toMinutes(clinicHoursResolved.close);
+    let start = Number.isFinite(clinicStart) ? clinicStart : 8 * 60;
+    let end = Number.isFinite(clinicEnd) ? clinicEnd : 18 * 60;
+    if (!(end > start)) {
+      start = 8 * 60;
+      end = 18 * 60;
     }
     const list = [];
     for (let h = Math.floor(start / 60); h * 60 < end; h++) list.push(h);
     return { viewStartMin: start, viewEndMin: end, hours: list };
-  }, [visibleDoctors, clinicHours, slotDuration]);
+  }, [clinicHours, liveClinicHours]);
 
   const uniqueServices = useMemo(() => {
     const s = new Set();
@@ -441,34 +452,48 @@ export default function CalendarPage() {
       if (e.key === 'ArrowLeft') navigate(-1);
       else if (e.key === 'ArrowRight') navigate(1);
       else if (e.key === 't' || e.key === 'T') goToday();
-      else if (e.key === 'g' || e.key === 'G') dateInputRef.current?.focus?.();
+      else if (e.key === 'g' || e.key === 'G') dateInputRef.current?.querySelector?.('input')?.focus?.();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [navigate, goToday]);
 
   const weekDays = useMemo(() => getWeekDays(currentDate), [currentDate]);
-  const weekStart = weekDays[0];
-  const weekEnd = new Date(weekDays[6]);
-  weekEnd.setHours(23, 59, 59, 999);
+
+  // The visible range is expressed as the SAME inclusive date-key range the
+  // stats service consumes, so the grid and the numbers cannot disagree.
+  const visibleRange = useMemo(() => {
+    if (view === 'day') {
+      const key = fmtDate(currentDate);
+      return { start: key, end: key };
+    }
+    if (view === 'week') return getWeekRange(currentDate);
+    if (view === 'month') return getMonthRange(currentDate);
+    const start = fmtDate(currentDate);
+    const end = fmtDate(shiftDays(currentDate, PLANNING_WINDOW_DAYS - 1));
+    return { start, end };
+  }, [view, currentDate]);
+
+  // Week summary for the week the user is looking at, computed by the shared
+  // service — navigate to another week and these numbers follow it.
+  const weekSummary = useMemo(() => statsForRange(getWeekRange(currentDate)), [statsForRange, currentDate]);
 
   const monthDays = useMemo(() => getMonthDays(currentDate), [currentDate]);
   const planningEnd = useMemo(() => shiftDays(currentDate, PLANNING_WINDOW_DAYS - 1), [currentDate]);
 
+  // Range membership is a comparison on local calendar-date strings against the
+  // same inclusive range the stats service uses — no Date object boundaries, so
+  // no UTC/local drift at the edges.
   const filtered = useMemo(() => {
     return withDur.filter(a => {
       if (!statusFilters.includes(a.status)) return false;
       if (serviceFilters.length > 0 && !serviceFilters.includes(a.service_requested)) return false;
       if (doctorIds.length > 0 && !doctorIds.includes(resolveDoctorId(a))) return false;
-      const d = new Date(a.appointment_date + 'T00:00:00');
-      if (view === 'day') return isSameDay(d, currentDate);
-      if (view === 'week') return d >= weekStart && d <= weekEnd;
-      if (view === 'month') {
-        return d.getFullYear() === currentDate.getFullYear() && d.getMonth() === currentDate.getMonth();
-      }
-      return false;
+      if (view === 'planning') return false;
+      const d = a.appointment_date;
+      return d >= visibleRange.start && d <= visibleRange.end;
     });
-  }, [withDur, currentDate, view, weekStart, weekEnd, statusFilters, serviceFilters, doctorIds, resolveDoctorId]);
+  }, [withDur, view, visibleRange, statusFilters, serviceFilters, doctorIds, resolveDoctorId]);
 
   const days = useMemo(() => {
     if (view === 'day') return [currentDate];
@@ -550,7 +575,7 @@ export default function CalendarPage() {
 
   const laneWindowFor = useCallback((doctorId, dateStr) => {
     const doc = visibleDoctors.find((d) => d.id === doctorId);
-    const w = workingWindow(doc, clinicHours);
+    const w = workingWindow(doc, clinicHours, dateStr);
     return { w, weekday: new Date(`${dateStr}T12:00:00`).getDay() };
   }, [visibleDoctors, clinicHours]);
 
@@ -608,7 +633,10 @@ export default function CalendarPage() {
     const dur = appointmentDuration(appt, slotDuration);
     // Working-hours + day-off guard for the target lane.
     const { w, weekday } = laneWindowFor(targetDoctorId, targetDate);
-    if (w.daysOff.includes(weekday) || toMinutes(targetTime) < toMinutes(w.open) || toMinutes(targetTime) + dur > toMinutes(w.close)) {
+    const bounds = windowBounds(w);
+    const start = toMinutes(targetTime);
+    const offDay = w.daysOff.includes(weekday) || w.off === true;
+    if (offDay || !bounds || start < bounds.start || start + dur > bounds.end) {
       toast.error(t('planning.outsideHours'));
       return;
     }
@@ -726,16 +754,34 @@ export default function CalendarPage() {
           >
             {t('common.today')}
           </button>
-          <input
-            ref={dateInputRef}
-            type="date"
-            value={fmtDate(currentDate)}
-            onChange={(e) => { if (e.target.value) { setDirection(0); setCurrentDate(new Date(e.target.value + 'T12:00:00')); } }}
-            className="px-2 py-1 text-xs rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-[#1A2235] text-gray-600 dark:text-gray-300 outline-none cursor-pointer"
-            aria-label={t('calendar.jumpToDate')}
-          />
-        </div>
+          <div ref={dateInputRef} className="relative">
+            <DatePicker
+              value={fmtDate(currentDate)}
+              onChange={(v) => { if (v) { setDirection(0); setCurrentDate(new Date(v + 'T12:00:00')); } }}
+              placeholder={t('calendar.jumpToDate')}
+              className="px-2 py-1 text-xs rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-[#1A2235] text-gray-600 dark:text-gray-300 outline-none cursor-pointer w-32"
+            />
+          </div>
+</div>
 
+      {/* Week summary — computed by the shared stats service for the SAME
+          Sunday→Saturday week the grid is showing, so these numbers always match
+          what Dashboard and Analytics report for that week. */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 shrink-0">
+        {[
+          { label: t('calendar.summaryTotal'), value: weekSummary?.counts?.total ?? 0, color: 'text-gray-800 dark:text-gray-100' },
+          { label: t('calendar.summaryRevenue'), value: formatCurrency(weekSummary?.money?.totalRevenue ?? 0), color: 'text-[#16a34a] dark:text-[#6BD879]' },
+          { label: t('calendar.summaryOutstanding'), value: formatCurrency(weekSummary?.money?.outstandingBalance ?? 0), color: 'text-[#f97316] dark:text-orange-400' },
+          { label: t('calendar.summaryCancelled'), value: weekSummary?.counts?.cancelled ?? 0, color: 'text-[#E8604C] dark:text-[#E8604C]' },
+        ].map((stat) => (
+          <div key={stat.label} className="bg-white dark:bg-[#1A2235] rounded-xl border border-gray-100 dark:border-gray-700/50 px-4 py-3 shadow-[0_2px_12px_rgba(0,0,0,0.06)] dark:shadow-none">
+            <p className="text-[10px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider">{stat.label}</p>
+            <p className={`text-base font-bold mt-0.5 ${stat.color}`}>{stat.value}</p>
+          </div>
+        ))}
+      </div>
+
+      <div className="flex items-center justify-end flex-wrap gap-2 shrink-0">
         <div className="flex items-center gap-2 bg-gray-100 dark:bg-[#0F1420] rounded-lg p-0.5">
           {[
             { key: 'day', label: t('calendar.day') },
@@ -757,8 +803,9 @@ export default function CalendarPage() {
             );
           })}
         </div>
+      </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
+      <div className="flex items-center gap-2 flex-wrap shrink-0">
           {/* GROUP 1 — Filters: doctor selector + status/service popover */}
           <div className="flex items-center gap-2">
             <DoctorSelector

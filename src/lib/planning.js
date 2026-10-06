@@ -1,8 +1,16 @@
-// src/lib/planning.js — shared planning primitives for Calendar, Planning,
+﻿// src/lib/planning.js â€” shared planning primitives for Calendar, Planning,
 // Find-a-slot, Timeline and Treatment Plans. Single definitions so every
 // surface resolves durations, colors, working hours and money the same way.
 
-import { getServices } from '../data/servicesData';
+import { getServices } from '../data/servicesData.js';
+
+// Working-hours primitives live in their own module (no app-data imports) so
+// they can be unit-tested in plain Node. Re-exported here because most callers
+// already import from this file.
+export {
+  WEEKDAY_KEYS, minutesOf, hhmmFromMinutes, crossesMidnight, windowBounds,
+  scheduleDays, workingWindow, isWorkingDate, scheduleSummary,
+} from './workingHours.js';
 
 export const DOCTOR_PALETTE = ['#4f8cff', '#22c55e', '#f59e0b', '#a855f7', '#ef4444', '#14b8a6'];
 
@@ -12,7 +20,7 @@ export function doctorColor(doctor, index = 0) {
 }
 
 // services carry duration (minutes). service_requested may be an id or the
-// service NAME (booking stores the name) — match either.
+// service NAME (booking stores the name) â€” match either.
 export function serviceDuration(serviceRef, fallback = 30) {
   if (!serviceRef) return fallback;
   const list = getServices() || [];
@@ -29,21 +37,6 @@ export function appointmentDuration(appt, fallback = 30) {
   return serviceDuration(appt?.service_requested, fallback);
 }
 
-// Working window for a doctor: { open:'HH:MM', close:'HH:MM', daysOff:[0..6] }.
-// Falls back to the clinic business hours passed in.
-export function workingWindow(doctor, clinicHours = {}) {
-  const wh = doctor?.working_hours || {};
-  return {
-    open: wh.open || clinicHours.open || '08:00',
-    close: wh.close || clinicHours.close || '18:00',
-    daysOff: Array.isArray(wh.daysOff) ? wh.daysOff : [],
-  };
-}
-
-export function isWorkingDate(dateStr, window) {
-  const d = new Date(`${dateStr}T12:00:00`);
-  return !window.daysOff.includes(d.getDay());
-}
 
 export function clinicCurrency(clinic) {
   return clinic?.currency || 'DZD';

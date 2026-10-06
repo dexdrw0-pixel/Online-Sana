@@ -1,40 +1,41 @@
 {
   "name": "sana-dashboard",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
-  "description": "Offline-first clinic dashboard with embedded PostgreSQL",
+  "description": "Offline-first clinic dashboard with embedded SQLite",
   "author": "Sana",
   "main": "main.js",
   "scripts": {
     "dev": "vite",
-    "server": "node server/index.js",
     "build": "vite build",
     "lint": "oxlint",
+    "db:smoke": "node scripts/db-smoke.mjs",
+    "test:stats": "node scripts/stats-smoke.mjs",
+    "test:planning": "node scripts/planning-smoke.mjs",
+    "test:phase3": "node scripts/phase3-battery.mjs",
     "preview": "vite preview",
     "electron": "electron .",
-    "electron:dev": "concurrently -k \"vite\" \"node server/index.js\" \"wait-on tcp:5173 tcp:4100 && cross-env VITE_DEV_SERVER_URL=http://localhost:5173 electron .\"",
+    "electron:dev": "concurrently -k \"vite\" \"wait-on tcp:5173 && cross-env VITE_DEV_SERVER_URL=http://localhost:5173 electron .\"",
     "electron:build": "vite build && electron-builder"
   },
   "build": {
     "appId": "com.sana.clinicdashboard",
     "productName": "Sana Clinic Dashboard",
+    "npmRebuild": false,
+    "asarUnpack": [
+      "**/node_modules/better-sqlite3/**"
+    ],
     "files": [
       "dist/**/*",
       "main.js",
       "preload.js",
       "server/**/*",
+      "db/**/*",
+      "scripts/**/*",
       "package.json"
     ],
     "extraResources": [
-      {
-        "from": "vendor/postgres",
-        "to": "postgres"
-      },
-      {
-        "from": "supabase/migrations",
-        "to": "migrations"
-      },
       {
         "from": "loading.html",
         "to": "loading.html"
@@ -48,7 +49,8 @@
       "output": "release"
     },
     "win": {
-      "target": "nsis"
+      "target": "nsis",
+      "artifactName": "sana clinic management 1.0 Setup.${ext}"
     },
     "nsis": {
       "oneClick": false,
@@ -70,15 +72,13 @@
     "@dnd-kit/utilities": "^3.2.2",
     "@supabase/supabase-js": "^2.115.0",
     "bcryptjs": "^3.0.2",
+    "better-sqlite3": "^13.0.3",
     "date-fns": "^4.4.0",
-    "dotenv": "^17.2.3",
-    "express": "^5.1.0",
     "framer-motion": "^12.42.2",
     "i18next": "^26.3.6",
     "lucide-react": "^1.24.0",
     "moment": "^2.30.1",
     "multer": "^2.0.2",
-    "pg": "^8.16.0",
     "react": "^19.2.7",
     "react-big-calendar": "^1.20.0",
     "react-dom": "^19.2.7",

@@ -1,9 +1,9 @@
-import { useState, useMemo } from 'react';
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
 import { Gauge, CalendarCheck, Wallet, History, Zap } from 'lucide-react';
-import { useAppointments } from '../hooks/useAppointments';
+import { useClinicStats } from '../context/StatsContext';
 import AppointmentModal from '../components/AppointmentModal';
 import BookAppointmentFlow from '../components/BookAppointmentFlow';
 import AppointmentsChart from '../components/AppointmentsChart';
@@ -11,7 +11,7 @@ import KpiCard from '../components/KpiCard';
 import EmptyState from '../components/EmptyState';
 import { getPatientAvatar } from '../utils/patientAvatars';
 import { formatCurrency } from '../utils/formatCurrency';
-import { todayLocal } from '../utils/dates';
+import { getWeekRange, getMonthRange, getDayRange, getPreviousRange, shiftDays } from '../utils/dates';
 import { useReducedMotion } from '../lib/motion';
 import toast from 'react-hot-toast';
 
@@ -24,44 +24,49 @@ const statusBadgeColors = {
 export default function Dashboard() {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const { appointments, loading, reload } = useAppointments();
+  // Every figure on this page comes from the shared stats service — no local
+  // counting, filtering or date math.
+  const {
+    appointments,
+    loading,
+    reload,
+    today,
+    todayKey,
+    todayCapacity,
+    dailyCapacitySlots,
+    todayLoadLevel,
+    statsForRange,
+  } = useClinicStats();
+  // Header date only (a local Date, not a statistic).
+  const nowDate = new Date();
   const [showAddForm, setShowAddForm] = useState(false);
   const [selectedAppt, setSelectedAppt] = useState(null);
+  const [period, setPeriod] = useState('week');
   const reduced = useReducedMotion();
 
-  const today = new Date();
-  const todayStr = todayLocal();
+  const todayAppointments = today.appointments;
+  const todayStr = todayKey;
 
-  const todayAppointments = appointments.filter(a => a.appointment_date === todayStr);
+  // Week = Sunday→Saturday, month = the calendar month. Both come from the
+  // shared helpers so Dashboard, Analytics and Calendar cannot diverge.
+  const periodRange = period === 'week' ? getWeekRange() : getMonthRange();
+  const periodStats = statsForRange(periodRange);
+  // "vs previous period": the week/month immediately before this one, from the
+  // same date helper the service uses.
+  const prevPeriodStats = statsForRange(getPreviousRange(periodRange, { unit: period }));
 
-  const weekStart = new Date(today);
-  weekStart.setDate(today.getDate() - today.getDay());
-  weekStart.setHours(0, 0, 0, 0);
-  const weekEnd = new Date(weekStart);
-  weekEnd.setDate(weekStart.getDate() + 6);
-  weekEnd.setHours(23, 59, 59, 999);
+  const periodRevenue = periodStats.money.totalRevenue;
+  const prevPeriodRevenue = prevPeriodStats.money.totalRevenue;
+  const periodOutstanding = periodStats.money.outstandingBalance;
+  const periodExpected = periodStats.money.expectedRevenue;
+  const periodCancelled = periodStats.counts.cancelled;
+  const prevPeriodCancelled = prevPeriodStats.counts.cancelled;
 
-  const weekAppointments = appointments.filter(a => {
-    const d = new Date(a.appointment_date + 'T00:00:00');
-    return d >= weekStart && d <= weekEnd;
-  });
-
-  const lastWeekStart = new Date(weekStart);
-  lastWeekStart.setDate(lastWeekStart.getDate() - 7);
-  const lastWeekEnd = new Date(weekEnd);
-  lastWeekEnd.setDate(lastWeekEnd.getDate() - 7);
-  const lastWeekAppointments = appointments.filter(a => {
-    const d = new Date(a.appointment_date + 'T00:00:00');
-    return d >= lastWeekStart && d <= lastWeekEnd;
-  });
-
-  const weekRevenue = weekAppointments.reduce((s, a) => s + (a.amount_paid || 0), 0);
-  const lastWeekRevenue = lastWeekAppointments.reduce((s, a) => s + (a.amount_paid || 0), 0);
-  const weekCancelled = weekAppointments.filter(a => a.status === 'Cancelled').length;
-  const lastWeekCancelled = lastWeekAppointments.filter(a => a.status === 'Cancelled').length;
-  const revenueAppointments = appointments.filter(a => a.status !== 'Cancelled');
-  const outstandingBalance = revenueAppointments.reduce((s, a) => s + ((a.price || 0) - (a.amount_paid || 0)), 0);
-  const lastWeekTodayCount = lastWeekAppointments.filter(a => a.appointment_date.slice(5) === todayStr.slice(5)).length;
+  // "vs last week" for today's figures: the SAME weekday one week earlier (a
+  // single day, not the whole week), taken from the shared service.
+  const sameDayLastWeekCount = statsForRange(
+    getDayRange(shiftDays(new Date(), -7))
+  ).counts.total;
 
   const upcoming = appointments
     .filter(a => a.status === 'Booked' && a.appointment_date >= todayStr)
@@ -71,17 +76,6 @@ export default function Dashboard() {
   const recentActivity = [...appointments]
     .sort((a, b) => b.appointment_date.localeCompare(a.appointment_date) || b.appointment_time.localeCompare(a.appointment_time))
     .slice(0, 5);
-
-  const totalCollected = revenueAppointments.reduce((s, a) => s + (a.amount_paid || 0), 0);
-
-  const todayCapacity = Math.min(todayAppointments.length, 20);
-
-  const todayLoadLevel = useMemo(() => {
-    const count = todayAppointments.length;
-    if (count <= 3) return { key: 'light', color: '#22c55e', icon: '\uD83D\uDFE2' };
-    if (count <= 7) return { key: 'moderate', color: '#f97316', icon: '\uD83D\uDFE0' };
-    return { key: 'busy', color: '#ef4444', icon: '\uD83D\uDD34' };
-  }, [todayAppointments]);
 
   const tapProps = reduced ? {} : { whileTap: { scale: 0.97 } };
 
@@ -101,12 +95,27 @@ export default function Dashboard() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-xl font-bold text-[#1C1C1E] dark:text-gray-100">{t('nav.dashboard')}</h1>
-          <p className="text-sm text-gray-400 dark:text-gray-500 mt-0.5">
-            {today.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}
-          </p>
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-4">
+          <div>
+            <h1 className="text-xl font-bold text-[#1C1C1E] dark:text-gray-100">{t('nav.dashboard')}</h1>
+            <p className="text-sm text-gray-400 dark:text-gray-500 mt-0.5">
+              {nowDate.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}
+            </p>
+          </div>
+          <div className="flex bg-gray-100 dark:bg-[#0F1420] rounded-lg p-0.5">
+            {['week', 'month'].map(opt => (
+              <button
+                key={opt}
+                onClick={() => setPeriod(opt)}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium capitalize cursor-pointer transition-colors ${
+                  period === opt ? 'bg-white dark:bg-[#1A2235] shadow-sm text-[#1C1C1E] dark:text-gray-100' : 'text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300'
+                }`}
+              >
+                {opt}
+              </button>
+            ))}
+          </div>
         </div>
         <motion.button
           onClick={() => setShowAddForm(true)}
@@ -125,9 +134,10 @@ export default function Dashboard() {
           value={`${todayAppointments.length} ${t('dashboard.todayLoadDesc')}`}
           color={todayLoadLevel.color}
           change={{
-            direction: todayAppointments.length >= lastWeekTodayCount ? 'up' : 'down',
+            direction: todayAppointments.length >= sameDayLastWeekCount ? 'up' : 'down',
             display: todayLoadLevel.key === 'light' ? t('dashboard.light') : todayLoadLevel.key === 'moderate' ? t('dashboard.moderate') : t('dashboard.busy'),
           }}
+          onClick={() => navigate('/appointments', { state: { date: todayStr } })}
         />
         <KpiCard
           icon="calendar"
@@ -135,47 +145,47 @@ export default function Dashboard() {
           value={todayAppointments?.length ?? 0}
           valueClass="stat-value stat-value--success"
           change={{
-            direction: todayAppointments.length >= lastWeekTodayCount ? 'up' : 'down',
-            display: `${Math.abs(todayAppointments.length - lastWeekTodayCount)} ${t('dashboard.vsLastWeek')}`,
+            direction: todayAppointments.length >= sameDayLastWeekCount ? 'up' : 'down',
+            display: `${Math.abs(todayAppointments.length - sameDayLastWeekCount)} ${t('dashboard.vsLastWeek')}`,
           }}
+          onClick={() => navigate('/appointments', { state: { date: todayStr } })}
         />
         <KpiCard
           icon="dollar"
-          label={t('dashboard.weekRevenue')}
-          value={formatCurrency(weekRevenue)}
+          label={period === 'week' ? t('dashboard.weekRevenue') : t('dashboard.monthRevenue')}
+          value={formatCurrency(periodRevenue)}
           valueClass="stat-value stat-value--success"
           change={{
-            direction: weekRevenue >= lastWeekRevenue ? 'up' : 'down',
-            display: `${weekRevenue >= lastWeekRevenue ? '+' : '-'}${formatCurrency(Math.abs(weekRevenue - lastWeekRevenue))}`,
+            direction: periodRevenue >= prevPeriodRevenue ? 'up' : 'down',
+            display: `${periodRevenue >= prevPeriodRevenue ? '+' : ''}${formatCurrency(Math.abs(periodRevenue - prevPeriodRevenue))} ${period === 'week' ? t('dashboard.vsLastWeek') : t('dashboard.vsLastPeriod')}`,
           }}
+          onClick={() => navigate('/analytics')}
         />
         <KpiCard
           icon="wallet"
           label={t('dashboard.outstandingBalance')}
-          value={formatCurrency(outstandingBalance)}
+          value={formatCurrency(periodOutstanding)}
           valueClass="stat-value stat-value--warning"
           color="#f97316"
-          change={{
-            direction: outstandingBalance > 0 ? 'up' : 'down',
-            display: formatCurrency(outstandingBalance),
-          }}
+          onClick={() => navigate('/analytics')}
         />
         <KpiCard
           icon="xcircle"
-          label={t('dashboard.cancelledThisWeek')}
-          value={weekCancelled}
+          label={period === 'week' ? t('dashboard.cancelledThisWeek') : t('dashboard.cancelledThisMonth')}
+          value={periodCancelled}
           valueClass="stat-value stat-value--danger"
           color="#E8604C"
           change={{
-            direction: weekCancelled <= lastWeekCancelled ? 'down' : 'up',
-            display: `${weekCancelled <= lastWeekCancelled ? '-' : '+'}${Math.abs(weekCancelled - lastWeekCancelled)}`,
+            direction: periodCancelled <= prevPeriodCancelled ? 'down' : 'up',
+            display: `${periodCancelled <= prevPeriodCancelled ? '-' : '+'}${Math.abs(periodCancelled - prevPeriodCancelled)}`,
           }}
+          onClick={() => navigate('/appointments', { state: { status: 'Cancelled', sort: 'nearest' } })}
         />
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2">
-          <AppointmentsChart appointments={appointments} compact />
+          <AppointmentsChart stats={periodStats} previous={prevPeriodStats} compact period={period} onPeriodChange={setPeriod} />
         </div>
         <div className="bg-white dark:bg-[#1A2235] rounded-2xl shadow-[0_2px_12px_rgba(0,0,0,0.06)] dark:shadow-none dark:border dark:border-gray-700/50 p-5">
           <div className="flex items-center gap-2.5 mb-4">
@@ -186,15 +196,15 @@ export default function Dashboard() {
           </div>
           <div className="flex items-baseline gap-2 mb-3">
             <span className="text-3xl font-bold text-[#1C1C1E] dark:text-gray-100">{todayAppointments.length}</span>
-            <span className="text-sm text-gray-400 dark:text-gray-500">/ {20} {t('dashboard.slotsFilled')}</span>
+            <span className="text-sm text-gray-400 dark:text-gray-500">/ {dailyCapacitySlots} {t('dashboard.slotsFilled')}</span>
           </div>
           <div className="w-full h-2.5 bg-gray-100 dark:bg-[#0F1420] rounded-full overflow-hidden">
             <motion.div
               initial={reduced ? undefined : { width: 0 }}
-              animate={reduced ? undefined : { width: `${(todayCapacity / 20) * 100}%` }}
+              animate={reduced ? undefined : { width: `${(todayCapacity / dailyCapacitySlots) * 100}%` }}
               transition={reduced ? undefined : { duration: 0.8, ease: 'easeOut' }}
               className="h-full rounded-full bg-[#4CD964] dark:bg-[#6BD879]"
-              style={{ width: `${(todayCapacity / 20) * 100}%` }}
+              style={{ width: `${(todayCapacity / dailyCapacitySlots) * 100}%` }}
             />
           </div>
           <div className="mt-4 space-y-2">
@@ -288,21 +298,21 @@ export default function Dashboard() {
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-sm text-gray-600 dark:text-gray-400">{t('dashboard.collected')}</span>
-              <span className="text-sm font-semibold text-green-600 dark:text-green-400">{formatCurrency(totalCollected)}</span>
+              <span className="text-sm font-semibold text-green-600 dark:text-green-400">{formatCurrency(periodRevenue)}</span>
             </div>
             <div className="flex items-center justify-between">
               <span className="text-sm text-gray-600 dark:text-gray-400">{t('dashboard.outstanding')}</span>
-              <span className="text-sm font-semibold text-orange-500">{formatCurrency(outstandingBalance)}</span>
+              <span className="text-sm font-semibold text-orange-500">{formatCurrency(periodOutstanding)}</span>
             </div>
             <div className="border-t border-gray-100 dark:border-gray-700/30 pt-3 flex items-center justify-between">
               <span className="text-sm font-medium text-gray-800 dark:text-gray-200">{t('dashboard.totalRevenue')}</span>
-              <span className="text-sm font-bold text-[#4CD964] dark:text-[#6BD879]">{formatCurrency(totalCollected + outstandingBalance)}</span>
+              <span className="text-sm font-bold text-[#4CD964] dark:text-[#6BD879]">{formatCurrency(periodExpected)}</span>
             </div>
           </div>
           <div className="mt-4 w-full h-2 bg-gray-100 dark:bg-[#0F1420] rounded-full overflow-hidden">
             <div
               className="h-full rounded-full bg-[#4CD964] dark:bg-[#6BD879]"
-              style={{ width: `${totalCollected + outstandingBalance > 0 ? (totalCollected / (totalCollected + outstandingBalance)) * 100 : 0}%` }}
+              style={{ width: `${periodExpected > 0 ? (periodRevenue / periodExpected) * 100 : 0}%` }}
             />
           </div>
         </div>

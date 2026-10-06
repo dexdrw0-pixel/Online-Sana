@@ -795,7 +795,7 @@ function FileCard({ file, onDelete, t }) {
 
   useEffect(() => {
     if (file.file_url) {
-      getPatientFileUrl(file.file_url).then(setUrl);
+      setUrl(getPatientFileUrl(file.file_url));
     }
   }, [file.file_url]);
 

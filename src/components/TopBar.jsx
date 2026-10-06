@@ -6,7 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { clearLicense } from '../lib/license';
 import { clearToken } from '../lib/apiClient';
 import { useTheme } from '../context/ThemeContext';
-import { useAppointments } from '../hooks/useAppointments';
+import { useClinicStats } from '../context/StatsContext';
 import { useNotifications } from '../hooks/useNotifications';
 import AppointmentModal from './AppointmentModal';
 import { getPatientAvatar } from '../utils/patientAvatars';
@@ -55,7 +55,9 @@ export default function TopBar({ clinicName, onToggleSidebar }) {
   const { t } = useTranslation();
   const { clinic, logout } = useAuth();
   const { isDark, toggle: toggleTheme } = useTheme();
-  const { appointments } = useAppointments();
+  // Shares the single appointments dataset held by StatsProvider; no second
+  // fetch and no second copy of the data.
+  const { appointments } = useClinicStats();
   const [query, setQuery] = useState('');
   const [showSearch, setShowSearch] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);

@@ -62,49 +62,30 @@ const MicroStat = ({ label, value, trend }) => (
   </div>
 );
 
-export default function AppointmentsChart({ appointments, compact }) {
+/**
+ * Renders the day series produced by the shared stats service. It computes no
+ * dates, counts or money of its own — it only draws what `computeStatsForRange`
+ * returned, which is why Dashboard, Analytics and Calendar always agree.
+ */
+export default function AppointmentsChart({ stats, previous, compact, period: controlledPeriod, onPeriodChange }) {
   const { t } = useTranslation();
-  const [period, setPeriod] = useState('month');
+  const [internalPeriod, setInternalPeriod] = useState('month');
+  const period = controlledPeriod ?? internalPeriod;
+  const setPeriod = onPeriodChange ?? setInternalPeriod;
 
-  const { chartData, stats } = useMemo(() => {
-    const now = new Date();
-    const currentStart = new Date(now);
-    const periodDays = period === 'week' ? 7 : 30;
-    currentStart.setDate(currentStart.getDate() - periodDays);
-    const prevStart = new Date(currentStart);
-    prevStart.setDate(prevStart.getDate() - periodDays);
-    // Local-time day boundaries (no UTC drift).
-    const fmtLocal = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    const currentCutoff = fmtLocal(currentStart);
-    const prevCutoff = fmtLocal(prevStart);
-
-    const currentMap = {};
-    const prevMap = {};
-
-    appointments.forEach(a => {
-      const d = a.appointment_date;
-      if (d >= currentCutoff) {
-        if (!currentMap[d]) currentMap[d] = { date: d, Booked: 0, Cancelled: 0 };
-        if (a.status === 'Booked') currentMap[d].Booked += 1;
-        else if (a.status === 'Cancelled') currentMap[d].Cancelled += 1;
-      } else if (d >= prevCutoff) {
-        if (!prevMap[d]) prevMap[d] = { date: d, Booked: 0, Cancelled: 0 };
-        if (a.status === 'Booked') prevMap[d].Booked += 1;
-        else if (a.status === 'Cancelled') prevMap[d].Cancelled += 1;
-      }
-    });
-
-    const currentArr = Object.values(currentMap).sort((a, b) => a.date.localeCompare(b.date));
-    const prevArr = Object.values(prevMap).sort((a, b) => a.date.localeCompare(b.date));
-
-    const currentTotal = currentArr.reduce((s, d) => s + d.Booked + d.Cancelled, 0);
-    const prevTotal = prevArr.reduce((s, d) => s + d.Booked + d.Cancelled, 0);
+  const { chartData, chartStats } = useMemo(() => {
+    // The day series comes straight from the shared stats service, which
+    // zero-fills every day of the range, so the x-axis always spans the whole
+    // selected window.
+    const currentArr = stats?.daySeries || [];
+    const periodDays = currentArr.length;
+    const currentTotal = stats?.counts?.total || 0;
+    const prevTotal = previous?.counts?.total || 0;
     const avgPerDay = periodDays > 0 ? (currentTotal / periodDays).toFixed(1) : '0';
 
-    const peakDay = currentArr.reduce((max, d) => {
-      const total = d.Booked + d.Cancelled;
-      return total > ((max?.Booked || 0) + (max?.Cancelled || 0)) ? d : max;
-    }, null);
+    const peakDay = currentArr.reduce((max, d) => (
+      d.appointments > (max?.appointments ?? -1) ? d : max
+    ), null);
 
     const pctChange = prevTotal > 0
       ? Math.round(((currentTotal - prevTotal) / prevTotal) * 100)
@@ -112,20 +93,21 @@ export default function AppointmentsChart({ appointments, compact }) {
 
     return {
       chartData: currentArr,
-      stats: {
+      chartStats: {
         avgPerDay,
         peakDay,
         pctChange,
         trend: pctChange > 0 ? 'up' : pctChange < 0 ? 'down' : 'flat',
       },
     };
-  }, [appointments, period]);
+  }, [stats, previous]);
 
   const dateFormatter = (val) => chartDayLabel(val);
 
-  const totalBooked = chartData.reduce((s, d) => s + d.Booked, 0);
-  const totalCancelled = chartData.reduce((s, d) => s + d.Cancelled, 0);
-  const isSparse = chartData.length <= 2;
+  const { booked: totalBooked, completed: totalCompleted, cancelled: totalCancelled } = stats?.counts || {};
+  // "Sparse" meant "only one or two days had data"; with a zero-filled series
+  // that test no longer applies, so base the compact layout on the range size.
+  const isSparse = period === 'week';
 
   return (
     <div className="bg-white dark:bg-[#1A2235] rounded-2xl shadow-[0_2px_12px_rgba(0,0,0,0.06)] dark:shadow-none dark:border dark:border-gray-700/50 p-5 sm:p-6">
@@ -138,8 +120,9 @@ export default function AppointmentsChart({ appointments, compact }) {
             {t('appointmentsChart.title')}
           </h3>
           <div className="hidden sm:flex items-center gap-2">
-            <LegendDot color="#4CD964" label={`${t('status.booked')} (${totalBooked})`} />
-            <LegendDot color="#E8604C" label={`${t('status.cancelled')} (${totalCancelled})`} />
+            <LegendDot color="#4CD964" label={`${t('status.booked')} (${totalBooked || 0})`} />
+            <LegendDot color="#3b9ae1" label={`${t('status.completed')} (${totalCompleted || 0})`} />
+            <LegendDot color="#E8604C" label={`${t('status.cancelled')} (${totalCancelled || 0})`} />
           </div>
         </div>
 
@@ -166,15 +149,15 @@ export default function AppointmentsChart({ appointments, compact }) {
       </div>
 
       <div className="flex flex-wrap items-center gap-2 mb-5">
-        <MicroStat label={t('appointmentsChart.avgPerDay')} value={stats.avgPerDay} />
+        <MicroStat label={t('appointmentsChart.avgPerDay')} value={chartStats.avgPerDay} />
         <MicroStat
           label={t('appointmentsChart.peakDay')}
-          value={stats.peakDay ? dateFormatter(stats.peakDay.date) : '—'}
+          value={chartStats.peakDay ? dateFormatter(chartStats.peakDay.date) : '—'}
         />
         <MicroStat
           label={t('appointmentsChart.change')}
-          value={chartData.length === 0 && stats.pctChange === 0 ? '—' : `${stats.pctChange > 0 ? '+' : ''}${stats.pctChange}%`}
-          trend={stats.trend}
+          value={chartData.length === 0 && chartStats.pctChange === 0 ? '—' : `${chartStats.pctChange > 0 ? '+' : ''}${chartStats.pctChange}%`}
+          trend={chartStats.trend}
         />
       </div>
 
@@ -189,6 +172,10 @@ export default function AppointmentsChart({ appointments, compact }) {
               <linearGradient id={`${ID}-cancelled`} x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor="#E8604C" stopOpacity={0.35} />
                 <stop offset="100%" stopColor="#E8604C" stopOpacity={0.02} />
+              </linearGradient>
+              <linearGradient id={`${ID}-completed`} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="#3b9ae1" stopOpacity={0.3} />
+                <stop offset="100%" stopColor="#3b9ae1" stopOpacity={0.02} />
               </linearGradient>
             </defs>
 
@@ -215,11 +202,12 @@ export default function AppointmentsChart({ appointments, compact }) {
 
             <Area
               type="monotone"
-              dataKey="Booked"
+              dataKey="booked"
+              name={t('status.booked')}
               stroke="#4CD964"
               strokeWidth={2}
               fill={`url(#${ID}-booked)`}
-              dot={isSparse ? { r: 4, fill: '#4CD964', stroke: '#1A2235', strokeWidth: 2 } : false}
+              dot={false}
               activeDot={{ r: 6, fill: '#4CD964', stroke: '#fff', strokeWidth: 2 }}
               isAnimationActive
               animationDuration={800}
@@ -227,11 +215,25 @@ export default function AppointmentsChart({ appointments, compact }) {
             />
             <Area
               type="monotone"
-              dataKey="Cancelled"
+              dataKey="completed"
+              name={t('status.completed')}
+              stroke="#3b9ae1"
+              strokeWidth={2}
+              fill={`url(#${ID}-completed)`}
+              dot={false}
+              activeDot={{ r: 6, fill: '#3b9ae1', stroke: '#fff', strokeWidth: 2 }}
+              isAnimationActive
+              animationDuration={800}
+              animationEasing="ease-out"
+            />
+            <Area
+              type="monotone"
+              dataKey="cancelled"
+              name={t('status.cancelled')}
               stroke="#E8604C"
               strokeWidth={2}
               fill={`url(#${ID}-cancelled)`}
-              dot={isSparse ? { r: 4, fill: '#E8604C', stroke: '#1A2235', strokeWidth: 2 } : false}
+              dot={false}
               activeDot={{ r: 6, fill: '#E8604C', stroke: '#fff', strokeWidth: 2 }}
               isAnimationActive
               animationDuration={800}
@@ -239,14 +241,6 @@ export default function AppointmentsChart({ appointments, compact }) {
             />
           </AreaChart>
         </ResponsiveContainer>
-
-        {isSparse && (
-          <div className="absolute bottom-0 left-0 right-0 text-center pb-2 pointer-events-none">
-            <p className="text-xs text-gray-500 dark:text-gray-500">
-              {t('appointmentsChart.emptyHint')}
-            </p>
-          </div>
-        )}
       </div>
     </div>
   );

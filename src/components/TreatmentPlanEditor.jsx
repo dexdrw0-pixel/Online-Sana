@@ -26,6 +26,7 @@ export default function TreatmentPlanEditor({ planId, patientId, patientName, do
 
   const [loading, setLoading] = useState(!isNew);
   const [saving, setSaving] = useState(false);
+  const [loadError, setLoadError] = useState(null);
   const [plan, setPlan] = useState(null);
   const [doctors, setDoctors] = useState(() => getDoctors());
 
@@ -43,6 +44,7 @@ export default function TreatmentPlanEditor({ planId, patientId, patientName, do
 
   const load = async (id) => {
     setLoading(true);
+    setLoadError(null);
     try {
       const [full, hist] = await Promise.all([
         fetchPlan(id),
@@ -54,8 +56,9 @@ export default function TreatmentPlanEditor({ planId, patientId, patientName, do
       setNotes(full.notes || '');
       setItems((full.items || []).map((it) => ({ ...it, _deleted: false })));
       setHistory(hist);
-    } catch {
-      toast.error(t('common.error'));
+    } catch (err) {
+      setLoadError(t('treatmentPlan.loadError'));
+      toast.error(err?.message || t('common.error'));
     } finally {
       setLoading(false);
     }
@@ -105,7 +108,6 @@ export default function TreatmentPlanEditor({ planId, patientId, patientName, do
       for (const it of items.filter((it) => !it._deleted && it.id)) {
         await updatePlanItem(it.id, {
           description: String(it.description || '').trim(),
-          unit_price: 0,
         });
       }
       for (const it of items.filter((it) => !it._deleted && !it.id && String(it.description || '').trim())) {
@@ -180,7 +182,32 @@ export default function TreatmentPlanEditor({ planId, patientId, patientName, do
           </div>
         </div>
 
-        {loading ? (
+        {loadError ? (
+          <div className="p-6">
+            <div className="flex flex-col items-center text-center gap-3 py-8">
+              <div className="w-12 h-12 rounded-xl bg-red-50 dark:bg-red-500/10 flex items-center justify-center">
+                <svg className="w-6 h-6 text-red-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+                </svg>
+              </div>
+              <p className="text-sm text-gray-600 dark:text-gray-300 max-w-sm">{loadError}</p>
+              <div className="flex items-center gap-2 mt-1">
+                <button
+                  onClick={() => load(planId)}
+                  className="px-4 py-2 bg-green-600 hover:bg-green-700 text-white rounded-xl text-sm font-medium transition-colors cursor-pointer"
+                >
+                  {t('common.retry')}
+                </button>
+                <button
+                  onClick={onClose}
+                  className="px-4 py-2 border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 rounded-xl text-sm font-medium hover:bg-gray-50 dark:hover:bg-[#0F1420] transition-colors cursor-pointer"
+                >
+                  {t('common.close')}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : loading ? (
           <div className="p-6 space-y-3">
             {[1, 2, 3, 4].map((i) => (
               <div key={i} className="h-12 bg-gray-100 dark:bg-[#0F1420] rounded-xl animate-pulse" />

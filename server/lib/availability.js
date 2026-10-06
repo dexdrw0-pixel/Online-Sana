@@ -1,16 +1,19 @@
 // server/lib/availability.js
+// =============================================================================
 // Central scheduling engine for the planning calendar. Everything that asks
 // "is this doctor free here?" or "where is the next free slot?" goes through
 // these functions so double-booking can never slip through a side path.
 //
 // Model notes:
 // - Only `Booked` appointments occupy time. Completed/Cancelled never block.
-// - appointment_time is a local TIME, appointment_date a local DATE — no
-//   timezone math anywhere (single-computer clinic).
+// - appointment_time is a local TIME ("HH:MM:SS"), appointment_date a local
+//   DATE ("YYYY-MM-DD") — no timezone math anywhere (single-computer clinic).
 // - Service durations come from `services` (matched by id or exact name);
-//   anything unresolvable falls back to 30 minutes.
+//   anything unresolvable falls back to 30 minutes. Port of the old Postgres
+//   server/lib/availability.js against SQLite (all functions take db first).
+// =============================================================================
 
-import { query } from '../db.js';
+import { get, all } from '../../db/index.js';
 
 function toMins(t) {
   const parts = String(t || '').split(':').map(Number);
@@ -27,13 +30,13 @@ export function overlaps(aStart, aEnd, bStart, bEnd) {
   return aStart < bEnd && bStart < aEnd;
 }
 
-export async function clinicScheduling(clinicId) {
-  const { rows } = await query(
+export function clinicScheduling(db, clinicId) {
+  const c = get(
+    db,
     `SELECT business_hours_open, business_hours_close, slot_buffer_minutes, currency
-     FROM clinics WHERE id = $1`,
-    [clinicId]
-  );
-  const c = rows[0] || {};
+       FROM clinics WHERE id = ?`,
+    clinicId
+  ) || {};
   return {
     open: c.business_hours_open || '08:00',
     close: c.business_hours_close || '18:00',
@@ -42,20 +45,25 @@ export async function clinicScheduling(clinicId) {
   };
 }
 
-export async function schedulingDoctors(clinicId) {
-  const { rows } = await query(
+export function schedulingDoctors(db, clinicId) {
+  return all(
+    db,
     `SELECT id, name, color, working_hours FROM doctors
-     WHERE clinic_id = $1 AND COALESCE(is_active, true) = true
-     ORDER BY name`,
-    [clinicId]
+      WHERE clinic_id = ? AND COALESCE(is_active, 1) = 1
+      ORDER BY name`,
+    clinicId
   );
-  return rows || [];
 }
 
-// Per-doctor working window. working_hours is {open, close, daysOff[]}
-// (JS weekday 0=Sunday). Falls back to the clinic business hours.
+// Per-doctor working window. working_hours is a JSON text column containing
+// {open, close, daysOff[]} (JS weekday 0=Sunday). Falls back to clinic hours.
 export function doctorWindow(doctor, clinic) {
-  const wh = (doctor && doctor.working_hours) || {};
+  let wh = {};
+  try {
+    wh = JSON.parse(doctor?.working_hours || '{}') || {};
+  } catch {
+    wh = {};
+  }
   return {
     open: wh.open || clinic.open,
     close: wh.close || clinic.close,
@@ -63,45 +71,58 @@ export function doctorWindow(doctor, clinic) {
   };
 }
 
-export async function serviceDurationMin(clinicId, serviceRef) {
+export function serviceDurationMin(db, clinicId, serviceRef) {
   if (!serviceRef) return 30;
   const ref = String(serviceRef);
-  const { rows } = await query(
-    `SELECT duration FROM services WHERE clinic_id = $1
-       AND (id::text = $2 OR name ILIKE $2)
-     ORDER BY CASE WHEN id::text = $2 THEN 0 ELSE 1 END
+  const row = get(
+    db,
+    `SELECT duration FROM services WHERE clinic_id = ?
+       AND (id = ? OR name = ?)
+     ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END
      LIMIT 1`,
-    [clinicId, ref]
+    [clinicId, ref, ref, ref]
   );
-  const d = Number(rows[0]?.duration);
+  const d = Number(row?.duration);
   return d > 0 ? d : 30;
 }
 
 // Active (blocking) appointments for one doctor + day, each with its real
 // duration in minutes. Pass `excludeId` when moving an existing appointment.
-export async function dayBlocks(clinicId, doctorId, date, excludeId = null) {
-  const values = [clinicId, doctorId, date];
-  let extra = '';
-  if (excludeId) {
-    values.push(excludeId);
-    extra = `AND a.id <> $${values.length}`;
-  }
-  const { rows } = await query(
-    `SELECT a.id, a.appointment_time,
-       COALESCE(
-         (SELECT s.duration FROM services s
-           WHERE s.clinic_id = a.clinic_id
-             AND (s.id::text = a.service_requested OR s.name ILIKE a.service_requested)
-           ORDER BY CASE WHEN s.id::text = a.service_requested THEN 0 ELSE 1 END
-           LIMIT 1),
-         30) AS duration
-     FROM appointments a
-     WHERE a.clinic_id = $1 AND a.doctor_id = $2 AND a.appointment_date = $3
-       AND a.status = 'Booked' ${extra}
-     ORDER BY a.appointment_time`,
-    values
-  );
-  return (rows || []).map((r) => {
+export function dayBlocks(db, clinicId, doctorId, date, excludeId = null) {
+  const blocks = excludeId
+    ? all(
+        db,
+        `SELECT a.id, a.appointment_time,
+                COALESCE(
+                  (SELECT s.duration FROM services s
+                    WHERE s.clinic_id = a.clinic_id
+                      AND (s.id = a.service_requested OR s.name = a.service_requested COLLATE NOCASE)
+                    ORDER BY CASE WHEN s.id = a.service_requested THEN 0 ELSE 1 END
+                    LIMIT 1),
+                  30) AS duration
+           FROM appointments a
+          WHERE a.clinic_id = ? AND a.doctor_id = ? AND a.appointment_date = ?
+            AND a.status = 'Booked' AND a.id <> ?
+          ORDER BY a.appointment_time`,
+        [clinicId, doctorId, date, excludeId]
+      )
+    : all(
+        db,
+        `SELECT a.id, a.appointment_time,
+                COALESCE(
+                  (SELECT s.duration FROM services s
+                    WHERE s.clinic_id = a.clinic_id
+                      AND (s.id = a.service_requested OR s.name = a.service_requested COLLATE NOCASE)
+                    ORDER BY CASE WHEN s.id = a.service_requested THEN 0 ELSE 1 END
+                    LIMIT 1),
+                  30) AS duration
+           FROM appointments a
+          WHERE a.clinic_id = ? AND a.doctor_id = ? AND a.appointment_date = ?
+            AND a.status = 'Booked'
+          ORDER BY a.appointment_time`,
+        [clinicId, doctorId, date]
+      );
+  return blocks.map((r) => {
     const start = toMins(r.appointment_time);
     const dur = Number(r.duration) > 0 ? Number(r.duration) : 30;
     return { id: r.id, start, end: start + dur };
@@ -113,11 +134,11 @@ export async function dayBlocks(clinicId, doctorId, date, excludeId = null) {
  * (YYYY-MM-DD)? Returns { free, reason } where reason is one of
  * null | 'day-off' | 'outside-hours' | 'overlap'.
  */
-export async function isSlotFree({
-  clinicId, doctorId, date, startMin, duration,
+export function isSlotFree({
+  db, clinicId, doctorId, date, startMin, duration,
   buffer = 0, excludeId = null, blocks = null, window = null, clinic = null,
 }) {
-  const clin = clinic || (await clinicScheduling(clinicId));
+  const clin = clinic || clinicScheduling(db, clinicId);
   const win = window || { open: clin.open, close: clin.close, daysOff: [] };
   const weekday = new Date(`${date}T12:00:00`).getDay();
   if (win.daysOff.includes(weekday)) return { free: false, reason: 'day-off' };
@@ -126,7 +147,7 @@ export async function isSlotFree({
   if (startMin < openMin || startMin + duration > closeMin) {
     return { free: false, reason: 'outside-hours' };
   }
-  const list = blocks || (await dayBlocks(clinicId, doctorId, date, excludeId));
+  const list = blocks || dayBlocks(db, clinicId, doctorId, date, excludeId);
   const s = startMin - buffer;
   const e = startMin + duration + buffer;
   for (const b of list) {
@@ -153,13 +174,13 @@ function eachDate(from, to) {
  * Search free slots across doctors and days. Returns up to `limit` slots:
  * [{ date, time, doctor_id, doctor_name }], ordered by date then time.
  */
-export async function findFreeSlots({
-  clinicId, doctorIds = null, from, to, duration = 30, buffer = null,
+export function findFreeSlots({
+  db, clinicId, doctorIds = null, from, to, duration = 30, buffer = null,
   stepMin = 15, limit = 60,
 }) {
-  const clinic = await clinicScheduling(clinicId);
+  const clinic = clinicScheduling(db, clinicId);
   const buf = buffer ?? clinic.buffer;
-  const allDoctors = await schedulingDoctors(clinicId);
+  const allDoctors = schedulingDoctors(db, clinicId);
   const doctors = doctorIds && doctorIds.length
     ? allDoctors.filter((d) => doctorIds.includes(d.id))
     : allDoctors;
@@ -171,15 +192,15 @@ export async function findFreeSlots({
       const win = doctorWindow(doc, clinic);
       const weekday = new Date(`${date}T12:00:00`).getDay();
       if (win.daysOff.includes(weekday)) continue;
-      const blocks = await dayBlocks(clinicId, doc.id, date);
+      const blocks = dayBlocks(db, clinicId, doc.id, date);
       const openMin = toMins(win.open);
       const closeMin = toMins(win.close);
       for (let m = openMin; m + duration <= closeMin && slots.length < limit; m += stepMin) {
-        const ok = await isSlotFree({
-          clinicId, doctorId: doc.id, date, startMin: m, duration,
+        const chk = isSlotFree({
+          db, clinicId, doctorId: doc.id, date, startMin: m, duration,
           buffer: buf, blocks, window: win, clinic,
         });
-        if (ok.free) {
+        if (chk.free) {
           slots.push({ date, time: minsToTime(m), doctor_id: doc.id, doctor_name: doc.name });
         }
       }
@@ -194,9 +215,9 @@ export async function findFreeSlots({
  * Day occupancy for the Planning view: per doctor, booked minutes vs
  * available minutes (working window minus day-off).
  */
-export async function dayOccupancy(clinicId, date) {
-  const clinic = await clinicScheduling(clinicId);
-  const doctors = await schedulingDoctors(clinicId);
+export function dayOccupancy(db, clinicId, date) {
+  const clinic = clinicScheduling(db, clinicId);
+  const doctors = schedulingDoctors(db, clinicId);
   const out = [];
   for (const doc of doctors) {
     const win = doctorWindow(doc, clinic);
@@ -204,7 +225,7 @@ export async function dayOccupancy(clinicId, date) {
     const available = win.daysOff.includes(weekday)
       ? 0
       : Math.max(0, toMins(win.close) - toMins(win.open));
-    const blocks = available > 0 ? await dayBlocks(clinicId, doc.id, date) : [];
+    const blocks = available > 0 ? dayBlocks(db, clinicId, doc.id, date) : [];
     const booked = blocks.reduce((s, b) => s + Math.max(0, b.end - b.start), 0);
     const count = blocks.length;
     out.push({

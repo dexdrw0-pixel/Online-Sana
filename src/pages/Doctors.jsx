@@ -3,7 +3,7 @@ import { motion } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
 import { Stethoscope, Phone } from 'lucide-react';
 import { fetchDoctors, addDoctor, updateDoctor, deleteDoctor } from '../data/doctorsData';
-import { DOCTOR_PALETTE } from '../lib/planning';
+import { DOCTOR_PALETTE, hhmmFromMinutes } from '../lib/planning';
 import { useAuth } from '../context/AuthContext';
 import { useReducedMotion, staggerContainer, cardItem } from '../lib/motion';
 import StatusBadge from '../components/StatusBadge';
@@ -11,9 +11,72 @@ import toast from 'react-hot-toast';
 
 const WEEKDAYS = [0, 1, 2, 3, 4, 5, 6];
 const DAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+const DEFAULT_OPEN = '08:00';
+const DEFAULT_CLOSE = '17:00';
+
+const HHMM = /^([01]?\d|2[0-3]):([0-5]\d)$/;
+const toMin = (v) => {
+  const m = HHMM.exec(String(v || ''));
+  return m ? Number(m[1]) * 60 + Number(m[2]) : NaN;
+};
+
+function emptyDay(off = false) {
+  return { open: off ? '' : DEFAULT_OPEN, close: off ? '' : DEFAULT_CLOSE, off };
+}
 
 function hoursOf(doc) {
   return doc?.working_hours || {};
+}
+
+/** Normalize any stored shape (new per-day, or legacy open/close + daysOff). */
+function daysFromStored(wh) {
+  const days = {};
+  const legacyOpen = HHMM.test(wh?.open || '') ? wh.open : DEFAULT_OPEN;
+  const legacyClose = HHMM.test(wh?.close || '') ? wh.close : DEFAULT_CLOSE;
+  const legacyOff = Array.isArray(wh?.daysOff) ? wh.daysOff : [];
+  for (const d of WEEKDAYS) {
+    const stored = wh?.days?.[d] ?? wh?.days?.[String(d)];
+    if (stored && typeof stored === 'object') {
+      const off = stored.off === true;
+      days[d] = {
+        off,
+        open: off ? '' : (HHMM.test(stored.open || '') ? stored.open : legacyOpen),
+        close: off ? '' : (HHMM.test(stored.close || '') ? stored.close : legacyClose),
+      };
+    } else if (legacyOff.includes(d)) {
+      days[d] = { off: true, open: '', close: '' };
+    } else {
+      days[d] = { open: legacyOpen, close: legacyClose, off: false };
+    }
+  }
+  return days;
+}
+
+/** Build the payload shape: per-day map + a legacy mirror for older clients. */
+function buildWorkingHours(days) {
+  const entries = WEEKDAYS.map((d) => [d, days[d] || emptyDay()]);
+  const hasAny = entries.some(([, v]) => !v.off);
+  if (!hasAny) return null;
+
+  const map = {};
+  let earliest = null;
+  let latest = null;
+  for (const [d, v] of entries) {
+    if (v.off) continue;
+    map[d] = { open: v.open, close: v.close, off: false };
+    const s = toMin(v.open);
+    // Overnight shifts count as ending after midnight when sizing the mirror.
+    const e = toMin(v.close) + (toMin(v.close) <= s ? 1440 : 0);
+    if (earliest === null || s < earliest) earliest = s;
+    if (latest === null || e > latest) latest = e;
+  }
+  const daysOff = entries.filter(([, v]) => v.off).map(([d]) => d);
+  return {
+    days: map,
+    open: hhmmFromMinutes(earliest ?? toMin(DEFAULT_OPEN)),
+    close: hhmmFromMinutes(latest ?? toMin(DEFAULT_CLOSE)),
+    daysOff,
+  };
 }
 
 export default function Doctors() {
@@ -23,7 +86,7 @@ export default function Doctors() {
   const reduced = useReducedMotion();
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState(null);
-  const [form, setForm] = useState({ name: '', specialty: '', phone: '', is_active: true, color: DOCTOR_PALETTE[0], workOpen: '', workClose: '', daysOff: [] });
+  const [form, setForm] = useState({ name: '', specialty: '', phone: '', is_active: true, color: DOCTOR_PALETTE[0], days: daysFromStored(null) });
 
   useEffect(() => {
     fetchDoctors().then(setDoctors);
@@ -31,7 +94,7 @@ export default function Doctors() {
 
   const openAdd = () => {
     setEditing(null);
-    setForm({ name: '', specialty: '', phone: '', is_active: true, color: DOCTOR_PALETTE[doctors.length % DOCTOR_PALETTE.length], workOpen: '', workClose: '', daysOff: [] });
+    setForm({ name: '', specialty: '', phone: '', is_active: true, color: DOCTOR_PALETTE[doctors.length % DOCTOR_PALETTE.length], days: daysFromStored(null) });
     setShowForm(true);
   };
 
@@ -41,26 +104,51 @@ export default function Doctors() {
     setForm({
       name: doc.name, specialty: doc.specialty, phone: doc.phone || '', is_active: doc.is_active !== false,
       color: doc.color || DOCTOR_PALETTE[0],
-      workOpen: wh.open || '', workClose: wh.close || '',
-      daysOff: Array.isArray(wh.daysOff) ? wh.daysOff : [],
+      days: daysFromStored(wh),
     });
     setShowForm(true);
   };
 
+  const setDay = (day, patch) => {
+    setForm((prev) => ({ ...prev, days: { ...prev.days, [day]: { ...prev.days[day], ...patch } } }));
+  };
+
   const toggleDayOff = (day) => {
-    setForm((prev) => ({
-      ...prev,
-      daysOff: prev.daysOff.includes(day) ? prev.daysOff.filter((d) => d !== day) : [...prev.daysOff, day],
-    }));
+    setForm((prev) => {
+      const cur = prev.days[day] || emptyDay();
+      const off = !cur.off;
+      return {
+        ...prev,
+        days: { ...prev.days, [day]: off ? { open: '', close: '', off: true } : { open: cur.open || DEFAULT_OPEN, close: cur.close || DEFAULT_CLOSE, off: false } },
+      };
+    });
+  };
+
+  const applyToAllDays = () => {
+    setForm((prev) => {
+      const on = Object.values(prev.days).find((d) => !d.off && d.open && d.close);
+      if (!on) return prev;
+      return { ...prev, days: Object.fromEntries(WEEKDAYS.map((d) => [d, { open: on.open, close: on.close, off: false }])) };
+    });
+  };
+
+  const clearSchedule = () => {
+    setForm((prev) => ({ ...prev, days: Object.fromEntries(WEEKDAYS.map((d) => [d, { open: '', close: '', off: true }])) }));
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!form.name.trim()) { toast.error(t('doctors.nameRequired')); return; }
     if (!form.specialty.trim()) { toast.error(t('doctors.specialtyRequired')); return; }
-    const working_hours = (form.workOpen || form.workClose || form.daysOff.length)
-      ? { open: form.workOpen || null, close: form.workClose || null, daysOff: form.daysOff }
-      : null;
+    for (const d of WEEKDAYS) {
+      const day = form.days[d];
+      if (day.off) continue;
+      if (!HHMM.test(day.open || '') || !HHMM.test(day.close || '')) {
+        toast.error(t('doctors.hoursIncomplete', { day: t(`calendar.${DAY_KEYS[d]}`) }));
+        return;
+      }
+    }
+    const working_hours = buildWorkingHours(form.days);
     const payload = {
       name: form.name.trim(), specialty: form.specialty.trim(), phone: form.phone,
       is_active: form.is_active, color: form.color, working_hours,
@@ -228,38 +316,93 @@ export default function Doctors() {
                 </div>
               </div>
               <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{t('doctors.workingHours')}</label>
-                <div className="grid grid-cols-2 gap-3">
-                  <input
-                    type="time" value={form.workOpen} onChange={e => setForm({ ...form, workOpen: e.target.value })}
-                    className="px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-[#0F1420] text-gray-800 dark:text-gray-100 outline-none"
-                  />
-                  <input
-                    type="time" value={form.workClose} onChange={e => setForm({ ...form, workClose: e.target.value })}
-                    className="px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-[#0F1420] text-gray-800 dark:text-gray-100 outline-none"
-                  />
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">{t('doctors.workingHours')}</label>
+                  <div className="flex items-center gap-2">
+                    <button type="button" onClick={applyToAllDays}
+                      className="text-[11px] font-medium text-green-600 hover:text-green-700 dark:text-green-400 dark:hover:text-green-300 cursor-pointer">
+                      {t('doctors.copyToAllDays')}
+                    </button>
+                    <span className="text-gray-300 dark:text-gray-600">&middot;</span>
+                    <button type="button" onClick={clearSchedule}
+                      className="text-[11px] font-medium text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 cursor-pointer">
+                      {t('doctors.clear')}
+                    </button>
+                  </div>
                 </div>
-                <p className="mt-1 text-[11px] text-gray-400 dark:text-gray-500">{t('doctors.workingHoursHint')}</p>
-                <div className="mt-2 flex flex-wrap gap-1.5">
+
+                <div className="rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden divide-y divide-gray-100 dark:divide-gray-700/60">
                   {WEEKDAYS.map(d => {
-                    const off = form.daysOff.includes(d);
+                    const day = form.days[d] || emptyDay();
+                    const dayName = t(`calendar.${DAY_KEYS[d]}`);
+                    const overnight = !day.off && HHMM.test(day.open || '') && HHMM.test(day.close || '') && toMin(day.close) <= toMin(day.open);
                     return (
-                      <button
-                        key={d}
-                        type="button"
-                        onClick={() => toggleDayOff(d)}
-                        title={t(`calendar.${DAY_KEYS[d]}`)}
-                        className={`w-9 h-9 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
-                          off
-                            ? 'bg-red-50 dark:bg-red-900/20 border-red-300 dark:border-red-800 text-red-600 dark:text-red-400 line-through'
-                            : 'border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-[#0F1420]'
-                        }`}
-                      >
-                        {t(`calendar.${DAY_KEYS[d]}`).slice(0, 2)}
-                      </button>
+                      <div key={d}
+                        className={`flex items-center gap-2 px-3 py-2 transition-colors ${
+                          day.off ? 'bg-gray-50/70 dark:bg-[#141B2B]' : 'bg-white dark:bg-[#1A2235]'
+                        }`}>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={!day.off}
+                          aria-label={dayName}
+                          onClick={() => toggleDayOff(d)}
+                          className={`relative w-9 h-5 shrink-0 rounded-full transition-colors cursor-pointer ${
+                            day.off ? 'bg-gray-300 dark:bg-gray-600' : 'bg-green-600'
+                          }`}
+                        >
+                          <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all ${
+                            day.off ? 'left-0.5' : 'left-4'
+                          }`} />
+                        </button>
+
+                        <span className={`w-20 shrink-0 text-sm ${day.off ? 'text-gray-400 dark:text-gray-500' : 'font-medium text-gray-700 dark:text-gray-200'}`}>
+                          {dayName}
+                        </span>
+
+                        {day.off ? (
+                          <span className="text-xs text-gray-400 dark:text-gray-500">{t('doctors.dayOff')}</span>
+                        ) : (
+                          <div className="flex flex-1 items-center gap-1.5 min-w-0">
+                            <input
+                              type="time"
+                              aria-label={`${dayName} ${t('doctors.from')}`}
+                              value={day.open}
+                              onChange={e => setDay(d, { open: e.target.value })}
+                              className={`w-full min-w-0 px-2 py-1 rounded-lg border bg-white dark:bg-[#0F1420] text-gray-800 dark:text-gray-100 outline-none focus:ring-2 focus:ring-green-500 ${
+                                HHMM.test(day.open || '') ? 'border-gray-200 dark:border-gray-700' : 'border-red-400 dark:border-red-700'
+                              }`}
+                            />
+                            <span className="text-gray-400 dark:text-gray-500 text-xs shrink-0">&rarr;</span>
+                            <input
+                              type="time"
+                              aria-label={`${dayName} ${t('doctors.to')}`}
+                              value={day.close}
+                              onChange={e => setDay(d, { close: e.target.value })}
+                              className={`w-full min-w-0 px-2 py-1 rounded-lg border bg-white dark:bg-[#0F1420] text-gray-800 dark:text-gray-100 outline-none focus:ring-2 focus:ring-green-500 ${
+                                HHMM.test(day.close || '') ? 'border-gray-200 dark:border-gray-700' : 'border-red-400 dark:border-red-700'
+                              }`}
+                            />
+                            {overnight && (
+                              <span title={t('doctors.overnightHint')}
+                                className="shrink-0 text-[10px] font-medium px-1.5 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-300">
+                                +1
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
+
+                {Object.values(form.days).some(d => !d.off && d.open && d.close && toMin(d.close) <= toMin(d.open)) && (
+                  <p className="mt-1.5 text-[11px] text-indigo-600 dark:text-indigo-400">{t('doctors.overnightHint')}</p>
+                )}
+                {Object.values(form.days).some(d => !d.off && (!HHMM.test(d.open || '') || !HHMM.test(d.close || ''))) && (
+                  <p className="mt-1 text-[11px] text-red-500 dark:text-red-400">{t('doctors.hoursIncompleteHint')}</p>
+                )}
+                <p className="mt-1.5 text-[11px] text-gray-400 dark:text-gray-500">{t('doctors.workingHoursHint')}</p>
               </div>
               <div className="flex gap-3 pt-2">
                 <button type="submit"
