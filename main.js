@@ -16,6 +16,7 @@ import { startDiscoveryBeacon, scanForServers, localIPv4, DISCOVERY_PORT } from 
 import { scheduleBackups } from './server/backup.js';
 import crypto from 'node:crypto';
 import { createStartupLogger } from './server/startupLog.js';
+import { createLicenseStore } from './server/licenseStore.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -34,6 +35,10 @@ let dbHandle = null;
 let httpTransport = null;
 let lastBootError = null;
 let bootInFlight = false;
+// The in-flight runBoot() promise. The watchdog can reject the race while the
+// underlying boot is still running; this keeps that abandoned run observable so
+// a manual Retry cannot start a second boot on top of it.
+let bootRun = null;
 
 // The loading/error screen ships unpackaged at the repo root and packaged as
 // an extraResource under resourcesPath — one helper covers both.
@@ -135,6 +140,9 @@ function registerIpc() {
       if (serverId) cfg.clientServerId = serverId;
     }
     writeLanConfig(cfg);
+    // Release the lock before spawning the replacement, otherwise the new
+    // process can lose the single-instance race and exit immediately.
+    app.releaseSingleInstanceLock();
     app.relaunch();
     app.exit(0);
     return { ok: true };
@@ -174,6 +182,7 @@ function registerIpc() {
   // Re-runs the whole boot from the visible error screen. Idempotent — the
   // schema is applied on every open and the port listener retries on conflict.
   ipcMain.handle('sana:retry-boot', async () => {
+    if (bootRun) return { ok: false, error: 'startup still in progress' };
     if (bootInFlight || !mainWindow) return { ok: false, error: 'boot already in progress' };
     const cfg = readLanConfig() || {};
     if (cfg.mode === 'client') return { ok: false, error: 'client mode needs no local boot' };
@@ -247,6 +256,30 @@ function registerIpc() {
       return { ok: false, error: err?.message || 'failed to register license' };
     }
   });
+
+  // Encrypted at-rest license cache (server/licenseStore.js). The renderer uses
+  // these instead of writing `sana_license` to localStorage, so the expiry is
+  // not stored as plain text and cannot be hand-edited into a later date.
+  const licenseStore = createLicenseStore(app.getPath('userData'));
+  ipcMain.handle('sana:license:get', async () => {
+    const result = await licenseStore.load();
+    if (!result.ok) {
+      // Tampered blob, or a cache encrypted under a different Windows
+      // account/machine. The renderer treats this as "no cached license".
+      slog.warn('license cache unreadable:', result.error);
+    }
+    return result;
+  });
+  ipcMain.handle('sana:license:set', async (_event, payload) => {
+    const result = licenseStore.save(payload);
+    if (!result.ok) {
+      slog.error('license cache save failed:', result.error);
+    } else if (!result.encrypted) {
+      slog.warn('license cache saved WITHOUT OS encryption (safeStorage unavailable)');
+    }
+    return result;
+  });
+  ipcMain.handle('sana:license:clear', async () => licenseStore.clear());
 }
 
 function applyAutostart(mode, enabled) {
@@ -378,6 +411,16 @@ async function startLocalServer(bindHost) {
     port: API_PORT,
     logger: (msg) => slog.log(String(msg)),
   });
+  // waitForApi() only proves that *something* answers on this port. If our own
+  // listener failed to bind (EADDRINUSE), that something is another process —
+  // possibly another Sana instance. Fail the boot here instead of silently
+  // using a server this process does not own.
+  await new Promise((resolve, reject) => {
+    const server = httpTransport.server;
+    if (server.listening) return resolve();
+    server.once('listening', resolve);
+    server.once('error', reject);
+  });
   ipcTransport = registerIpcTransport({ db: dbHandle, ctx, logger: slog });
 
   await waitForApi(API_PORT, 30_000);
@@ -445,6 +488,7 @@ async function createWindow() {
     autoHideMenuBar: true,
     backgroundColor: '#0a0f1a',
     title: 'Sana — Clinic Dashboard',
+    icon: path.join(__dirname, 'build', 'icon.ico'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -455,6 +499,32 @@ async function createWindow() {
 
   mainWindow.once('ready-to-show', () => {
     if (mainWindow) mainWindow.show();
+  });
+
+  // Recover once from a failed load or renderer crash. Without this the window
+  // stays blank until the user closes and relaunches the app.
+  let recoveryAttempts = 0;
+  const recover = (reason) => {
+    if (recoveryAttempts >= 1) return;
+    recoveryAttempts += 1;
+    slog.error('renderer recovery reload:', reason);
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.reload();
+    }
+  };
+
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    slog.error('did-fail-load:', errorCode, errorDescription, '| url:', validatedURL);
+    // -3 is ERR_ABORTED (an intentional navigation); ignore it.
+    if (isMainFrame !== false && errorCode !== -3) recover(`did-fail-load ${errorCode}`);
+  });
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    slog.error('render-process-gone:', JSON.stringify(details));
+    recover('render-process-gone');
+  });
+  mainWindow.on('unresponsive', () => {
+    slog.error('unresponsive');
+    recover('unresponsive');
   });
 
   // Open external links in the system browser, never inside the app.
@@ -488,13 +558,6 @@ async function createWindow() {
 
   // Loading screen + error screen live next to the bundled binaries.
   const appHtml = path.join(__dirname, 'dist', 'index.html');
-
-  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
-    slog.error('did-fail-load:', errorCode, errorDescription, '| url:', validatedURL);
-  });
-  mainWindow.webContents.on('render-process-gone', (_event, details) => {
-    slog.error('render-process-gone:', JSON.stringify(details));
-  });
 
   if (mode === 'client') {
     // LAN client: no embedded database, no API server on this machine. The
@@ -572,13 +635,25 @@ async function bootWithTimeout(mainWindow, mode) {
       }
     );
     try {
-      await Promise.race([runBoot(mainWindow, mode), watchdog]);
+      const run = runBoot(mainWindow, mode);
+      bootRun = run;
+      // Clear the guard as soon as the underlying boot settles, even if the
+      // watchdog already won the race.
+      const settle = () => {
+        if (bootRun === run) bootRun = null;
+      };
+      run.then(settle, settle);
+      await Promise.race([run, watchdog]);
       if (attempt > 1) slog.log(`boot succeeded on attempt ${attempt}`);
       return;
     } catch (err) {
       clearTimeout(timer);
       lastErr = err;
       slog.error(`boot attempt ${attempt} failed:`, err?.message);
+      // The watchdog fired while runBoot is still alive. Retrying now would
+      // start a second boot (stopLocalServer/openDatabase/loadFile) on top of
+      // the abandoned one. Show the error screen; the user can Retry.
+      if (err?.message?.startsWith('Startup did not finish')) break;
       if (attempt < BOOT_RETRY_ATTEMPTS) {
         slog.log(`waiting ${BOOT_RETRY_DELAY_MS}ms before retry`);
         await new Promise((r) => setTimeout(r, BOOT_RETRY_DELAY_MS));
@@ -606,17 +681,38 @@ async function showBootError(mainWindow, err) {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
 }
 
-app.whenReady().then(() => {
-  registerIpc();
-  // Always remove the native application menu (File, View, ...). The app is
-  // fully self-contained and the menu bar is never needed.
-  Menu.setApplicationMenu(null);
-  createWindow();
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+// A second launch must focus the existing window instead of starting a second
+// embedded server/database against the same userData directory. Without this,
+// the new process can hit EADDRINUSE and then silently boot against the first
+// process's API (waitForApi only checks for any HTTP 200 on the port).
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
   });
-});
+
+  app.whenReady().then(async () => {
+    registerIpc();
+    // Always remove the native application menu (File, View, ...). The app is
+    // fully self-contained and the menu bar is never needed.
+    Menu.setApplicationMenu(null);
+    try {
+      await createWindow();
+    } catch (err) {
+      // createWindow can reject before a window exists (e.g. config write
+      // failure). Surface it instead of leaving the app silently windowless.
+      slog.error('createWindow failed:', err?.stack || err);
+      dialog.showErrorBox('Sana failed to start', err?.message || String(err));
+    }
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    });
+  });
+}
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();

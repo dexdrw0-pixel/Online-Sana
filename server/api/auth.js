@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import { get, run, uuid, nowIso } from '../../db/index.js';
 import { hashPassword, verifyPassword, createSession, destroySession } from '../session.js';
 import { readLicensedClinics, registerLicensedClinic } from '../lanConfig.js';
-import { deviceTrusted, requiresDevice } from '../pairing.js';
+import { deviceTrusted } from '../pairing.js';
 import { createRateLimiter, ipKey } from '../rateLimit.js';
 import { ok, badRequest, unauthorized, HttpError } from './util.js';
 
@@ -110,7 +110,18 @@ async function license(db, req) {
   const entry = ledger.find((e) => e?.license_id === licenseId) || null;
   const existing = get(db, 'SELECT * FROM clinics WHERE license_id = ?', licenseId);
 
-  if (entry?.fingerprint && entry.fingerprint !== fingerprint) {
+  // A license may be activated on more than one machine (the Supabase limit
+  // decides how many). The ledger keeps every fingerprint seen on this
+  // install; loopback and paired LAN devices are trusted to add a new one.
+  const entryFingerprints = new Set(
+    [
+      ...(Array.isArray(entry?.fingerprints) ? entry.fingerprints : []),
+      entry?.fingerprint,
+    ].filter((f) => typeof f === 'string' && f.length > 0)
+  );
+  const trustedPeer = deviceTrusted(req);
+
+  if (entryFingerprints.size > 0 && !entryFingerprints.has(fingerprint) && !trustedPeer) {
     throw new HttpError(403, { error: 'already_activated_elsewhere', message: 'This license is already linked to another device' });
   }
 
@@ -118,14 +129,12 @@ async function license(db, req) {
   // claim proves the call is legitimate:
   //   - this is a brand-new install (no users/clinics), i.e. the first-run
   //     bootstrap on a clean device, or
-  //   - the request is a non-loopback peer carrying a valid paired device
-  //     token (a clinic LAN client this server paired with).
+  //   - the request is a loopback or paired LAN device.
   if (!entry && !existing) {
     const usersCount = get(db, 'SELECT COUNT(*) AS c FROM app_users')?.c || 0;
     const clinicsCount = get(db, 'SELECT COUNT(*) AS c FROM clinics')?.c || 0;
     const freshInstall = usersCount === 0 && clinicsCount === 0;
-    const pairedDevice = requiresDevice(req) && deviceTrusted(req);
-    if (!freshInstall && !pairedDevice) {
+    if (!freshInstall && !trustedPeer) {
       throw new HttpError(403, { error: 'invalid_key', message: 'This license has not been provisioned for this device' });
     }
   }

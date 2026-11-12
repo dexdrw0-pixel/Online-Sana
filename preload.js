@@ -42,4 +42,13 @@ contextBridge.exposeInMainWorld('sanaDesktop', {
   // POST /api/auth/license will accept it (the HTTP endpoint only mirrors
   // licenses provisioned for this install). No-op on invalid input.
   registerLicense: (payload) => ipcRenderer.invoke('sana:register-license', payload),
+
+  // Encrypted at-rest license cache (main process + OS keychain). The renderer
+  // must use these instead of storing the license (and its expiry) as
+  // plaintext localStorage.
+  license: {
+    get: () => ipcRenderer.invoke('sana:license:get'),
+    set: (payload) => ipcRenderer.invoke('sana:license:set', payload),
+    clear: () => ipcRenderer.invoke('sana:license:clear'),
+  },
 });

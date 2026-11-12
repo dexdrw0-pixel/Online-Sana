@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import TimePicker from '../components/TimePicker';
 import { apiFetch } from '../lib/apiClient';
-import { readLicense } from '../lib/license';
+import { readLicense, isExpiredLocal } from '../lib/license';
 import toast from 'react-hot-toast';
 
 const desktop = (typeof window !== 'undefined' && window.sanaDesktop) || null;
@@ -207,12 +207,14 @@ export default function Settings() {
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-sm text-gray-500 dark:text-gray-400">Subscription</span>
+                  {license?.license_id && !isExpiredLocal(license) && (
+                    <span className="flex items-center gap-1.5 text-xs font-semibold text-[#16a34a] dark:text-[#6BD879]">
+                      <span className="inline-block w-1.5 h-1.5 rounded-full bg-[#4CD964]" />
+                      Active
+                    </span>
+                  )}
                 </div>
-                {license?.expires_at && (
-                  <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">
-                    License valid until {new Date(license.expires_at).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })}
-                  </p>
-                )}
+                {/* Exact expiry is intentionally not shown in the UI. */}
               </div>
 
               {/* Clinic Information card */}

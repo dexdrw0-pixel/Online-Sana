@@ -30,6 +30,7 @@
       "dist/**/*",
       "main.js",
       "preload.js",
+      "build/icon.ico",
       "server/**/*",
       "db/**/*",
       "scripts/**/*",
@@ -50,20 +51,26 @@
     },
     "win": {
       "target": "nsis",
+      "icon": "build/icon.ico",
       "artifactName": "sana clinic management 1.0 Setup.${ext}"
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
-      "createStartMenuShortcut": true
+      "createStartMenuShortcut": true,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico"
     },
     "mac": {
       "target": "dmg",
+      "icon": "build/icon.png",
       "category": "public.app-category.healthcare-fitness"
     },
     "linux": {
       "target": "AppImage",
+      "icon": "build/icon.png",
       "category": "Office"
     }
   },

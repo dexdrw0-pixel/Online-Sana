@@ -96,9 +96,10 @@ export default function Layout({ children }) {
   const displayLogo = savedSettings?.logoUrl;
 
   const handleLogout = () => {
-    // License mode: no login session to keep — reset this device's activation
-    // (assumes activate_license is idempotent for the same device fingerprint
-    // when the user re-activates with the same key) and local API token.
+    // License mode: no login session to keep — reset this device's cached
+    // license and local API token. Keep sana_device_id: the Supabase activation
+    // ledger uses it to recognise a re-activation on the same machine without
+    // consuming another activation slot.
     logout();
     clearToken();
     clearLicense();

@@ -91,7 +91,7 @@ export default function ClinicSetup() {
           healed = !!session?.clinic;
           if (healed) {
             adoptSession(session);
-            writeLicense({
+            await writeLicense({
               clinic_name: name,
               owner_name: owner,
               clinic_setup_complete: true,
@@ -126,7 +126,7 @@ export default function ClinicSetup() {
         return;
       }
       adoptSession(session);
-      writeLicense({
+      await writeLicense({
         clinic_id: result.clinic_id,
         clinic_name: name,
         owner_name: owner,

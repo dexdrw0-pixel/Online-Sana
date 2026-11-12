@@ -32,6 +32,10 @@ function jsonReply(res, status, body) {
 }
 
 function errorReply(res, err) {
+  if (res.headersSent) {
+    res.destroy();
+    return;
+  }
   if (err && err.status >= 400 && err.status < 600) {
     jsonReply(res, err.status, { error: err.payload?.error || err.message || 'Error' });
     return;
@@ -122,7 +126,9 @@ export function startHttpTransport({ db, ctx, host = '127.0.0.1', port = 4100, l
     // the file's owning clinic must match the session's clinic (404 on any
     // mismatch so foreign stored names are indistinguishable from missing).
     if (pathname.startsWith('/files/')) {
-      const gate = enforceDeviceGate({ socket: req.socket, headers: req.headers });
+      // Direct file URLs carry the device token in the query (browser <img> /
+      // <a> requests cannot attach the X-Sana-Device header).
+      const gate = enforceDeviceGate({ socket: req.socket, headers: req.headers, query: parseQuery(url) });
       if (gate) {
         jsonReply(res, gate.status, gate.body);
         return;
@@ -137,7 +143,7 @@ export function startHttpTransport({ db, ctx, host = '127.0.0.1', port = 4100, l
         jsonReply(res, 401, { error: 'Missing or invalid session token' });
         return;
       }
-      const owner = get(db, 'SELECT id, clinic_id FROM patient_files WHERE stored_name = ?', stored);
+      const owner = get(db, 'SELECT id, clinic_id, file_type FROM patient_files WHERE stored_name = ?', stored);
       if (!owner || owner.clinic_id !== session.clinicId) {
         jsonReply(res, 404, { error: 'File not found' });
         return;
@@ -148,8 +154,15 @@ export function startHttpTransport({ db, ctx, host = '127.0.0.1', port = 4100, l
         return;
       }
       const stat = statSync(disk);
+      // Preserve the stored MIME type so images render and PDFs open inline on
+      // LAN clients instead of being force-downloaded as octet-stream. Reject
+      // malformed values before they reach a header.
+      const storedType = String(owner.file_type || '');
+      const contentType = /^[\w.+-]+\/[\w.+-]+$/.test(storedType)
+        ? storedType
+        : 'application/octet-stream';
       res.writeHead(200, {
-        'Content-Type': 'application/octet-stream',
+        'Content-Type': contentType,
         'Content-Length': stat.size,
         'Cache-Control': 'no-store',
       });
@@ -186,11 +199,11 @@ export function startHttpTransport({ db, ctx, host = '127.0.0.1', port = 4100, l
         if (Buffer.isBuffer(chunk) && body.length < MAX_BODY) body.push(chunk);
       });
       req.on('end', () => {
-        void handleApi();
+        handleApi().catch((err) => errorReply(res, err));
       });
       return;
     }
-    void handleApi();
+    handleApi().catch((err) => errorReply(res, err));
 
     function handleApi() {
       let parsed = undefined;

@@ -56,6 +56,9 @@ function SetupGate() {
 export default function App() {
   return (
     <HashRouter>
+      {/* Outer boundary: a provider render error above the route boundary
+          would otherwise leave the window completely blank. */}
+      <ErrorBoundary>
       <ThemeProvider>
         <LanguageProvider>
           <ConnectionProvider>
@@ -89,6 +92,7 @@ export default function App() {
           </ConnectionProvider>
           </LanguageProvider>
         </ThemeProvider>
-      </HashRouter>
+      </ErrorBoundary>
+    </HashRouter>
     );
 }

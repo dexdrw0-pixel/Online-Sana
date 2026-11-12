@@ -83,6 +83,10 @@ Electron dev mode: `npm run electron:dev` (Vite + external API server + Electron
 | --- | --- |
 | `00001_init.sql` | Full baseline: `app_users`, 12 business tables, PK/FK/constraints, indexes, triggers, `book_appointment` RPC. |
 | `00002_local_auth.sql` | `sessions` table (opaque bearer tokens). |
+| `00008_license_activations.sql` | Hosted Supabase license project only: activation limits, `license_activations` ledger, and limit-aware activation/status RPCs. Run manually in the Supabase SQL Editor; it is not applied to the local SQLite schema. |
+
+Manual license support operations (free one machine, free all machines, raise
+the limit) live in `supabase/license_activation_reset.sql`.
 
 `supabase/schema_dump.sql` is the schema-only pg_dump of the original hosted
 project, kept as documentation/source-of-truth for column definitions.

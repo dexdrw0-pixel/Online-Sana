@@ -1,7 +1,8 @@
 // Supabase client for license RPCs only.
 //
-// The `licenses` table is fully RLS-locked (no direct client access) — the
-// client must ONLY call the three RPC functions via supabase.rpc():
+// The `licenses` and `license_activations` tables are fully RLS-locked (no
+// direct client access) — the client must ONLY call the three RPC functions
+// via supabase.rpc():
 //   - activate_license(p_key_hash, p_device_fingerprint)
 //   - check_license_status(p_license_id, p_device_fingerprint)
 //   - link_license_to_clinic(p_license_id, p_clinic_name, p_owner_name, p_device_fingerprint)

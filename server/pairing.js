@@ -55,13 +55,26 @@ export function requiresDevice(req) {
 }
 
 /**
+ * Device token from the request. Normal API calls send it as `X-Sana-Device`;
+ * direct file URLs (`<img src>`, links, PDFs opened in a browser tab) cannot
+ * carry custom headers, so `?device=<token>` is accepted there as well.
+ */
+export function deviceTokenFrom(req) {
+  const headers = req?.headers || {};
+  const headerToken = headers['x-sana-device'] || headers['X-Sana-Device'];
+  if (headerToken) return headerToken;
+  const query = req?.query || {};
+  return typeof query.device === 'string' && query.device ? query.device : null;
+}
+
+/**
  * True when this peer is trusted: either loopback (server PC itself) or
  * carrying a currently-paired device token. Used by both the gate and the
  * health endpoint (which must report pairing state without blocking).
  */
 export function deviceTrusted(req) {
   if (!requiresDevice(req)) return true;
-  const token = req.headers['x-sana-device'] || req.headers['X-Sana-Device'];
+  const token = deviceTokenFrom(req);
   if (!token) return false;
   return loadDevices().some((d) => d.token === token && isDeviceValid(d));
 }
@@ -72,7 +85,7 @@ export function deviceTrusted(req) {
  */
 export function enforceDeviceGate(req) {
   if (!requiresDevice(req)) return null;
-  const token = req.headers['x-sana-device'] || req.headers['X-Sana-Device'];
+  const token = deviceTokenFrom(req);
   if (token && loadDevices().some((d) => d.token === token && isDeviceValid(d))) return null;
   return { status: 403, body: { error: 'Pairing required', code: 'PAIRING_REQUIRED' } };
 }

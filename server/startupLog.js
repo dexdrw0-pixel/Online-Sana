@@ -33,6 +33,21 @@ export function createStartupLogger(dir) {
   const targetDir = path.normalize(
     dir || process.env.SANA_LOG_DIR || path.join(process.cwd(), 'logs')
   );
+
+  // A GUI/detached launch can have a closed or invalid stdout/stderr pipe.
+  // Writing to it raises an *asynchronous* EPIPE 'error' event on the stream,
+  // which Node reports as an uncaughtException. The handler below would then
+  // log again, producing an endless EPIPE loop (and a multi-hundred-MB log).
+  // Swallow stream errors and stop writing to the console after the first one.
+  let consoleBroken = false;
+  for (const stream of [process.stdout, process.stderr]) {
+    if (stream && typeof stream.on === 'function') {
+      stream.on('error', () => {
+        consoleBroken = true;
+      });
+    }
+  }
+
   let file = null;
   try {
     fs.mkdirSync(targetDir, { recursive: true });
@@ -42,17 +57,23 @@ export function createStartupLogger(dir) {
   } catch (err) {
     // Even if we cannot write, keep object usable (console only).
     file = null;
-    console.error('[startupLog] cannot create log file:', err?.message);
+    try {
+      console.error('[startupLog] cannot create log file:', err?.message);
+    } catch {
+      /* ignore */
+    }
   }
 
   const emit = (level, parts) => {
-    try {
-      console[level === 'error' ? 'error' : level === 'warn' ? 'warn' : 'log'].apply(
-        null,
-        ['[sana]'].concat(parts.map(safeString))
-      );
-    } catch {
-      /* ignore */
+    if (!consoleBroken) {
+      try {
+        console[level === 'error' ? 'error' : level === 'warn' ? 'warn' : 'log'].apply(
+          null,
+          ['[sana]'].concat(parts.map(safeString))
+        );
+      } catch {
+        consoleBroken = true;
+      }
     }
     if (file) {
       try {

@@ -37,7 +37,7 @@ export function tokenQueryString() {
 // Central fetch wrapper. Attaches the bearer token, parses JSON, and maps
 // HTTP errors + server { error: message } payloads into thrown Errors so the
 // UI can surface them the same way it did with PostgREST failures.
-export async function apiFetch(path, { method = 'GET', body, formData } = {}) {
+export async function apiFetch(path, { method = 'GET', body, formData, timeoutMs } = {}) {
   const headers = {};
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
@@ -53,7 +53,12 @@ export async function apiFetch(path, { method = 'GET', body, formData } = {}) {
 
   let res;
   try {
-    res = await fetch(`${API_BASE}${path}`, { method, headers, body: payload });
+    res = await fetch(`${API_BASE}${path}`, {
+      method,
+      headers,
+      body: payload,
+      signal: timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined,
+    });
   } catch {
     const hint =
       desktop?.mode === 'client'
@@ -86,7 +91,16 @@ export async function apiFetch(path, { method = 'GET', body, formData } = {}) {
 }
 
 export function fileUrl(path) {
-  return path ? `${FILE_BASE}/files/${path}${tokenQueryString()}` : null;
+  if (!path) return null;
+  // Browser <img>/<a> requests cannot send X-Sana-Device, so the paired device
+  // token goes in the query alongside the session token. The LAN server
+  // accepts it for the /files/ download route only.
+  const params = new URLSearchParams();
+  const sessionToken = getToken();
+  if (sessionToken) params.set('token', sessionToken);
+  if (DEVICE_TOKEN) params.set('device', DEVICE_TOKEN);
+  const qs = params.toString();
+  return `${FILE_BASE}/files/${path}${qs ? `?${qs}` : ''}`;
 }
 
 export function uploadFileUrl(patientId) {

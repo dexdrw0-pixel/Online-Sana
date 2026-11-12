@@ -89,13 +89,13 @@ function BrandPanel() {
 const REASON_MESSAGES = {
   expired: 'Your license has expired. Please enter a valid license key.',
   revoked: 'This license has been revoked. Please enter a valid license key.',
+  disabled: 'This license has been disabled. Please contact support.',
 };
 
 export default function Activate() {
   const [licenseKey, setLicenseKey] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [healing, setHealing] = useState(false);
   const [healFailed, setHealFailed] = useState(false);
   const [healAttempt, setHealAttempt] = useState(0);
   const { isDark, toggle: toggleTheme } = useTheme();
@@ -113,7 +113,6 @@ export default function Activate() {
   useEffect(() => {
     if (!hasUsableLicense) return;
     if (existing.clinic_setup_complete === true) {
-      setHealing(true);
       setHealFailed(false);
       ensureLocalSession()
         .then((session) => {
@@ -121,7 +120,6 @@ export default function Activate() {
           navigate('/dashboard', { replace: true });
         })
         .catch((err) => {
-          setHealing(false);
           setHealFailed(true);
           setError(
             'Could not reach the local Sana service. ' +
@@ -135,15 +133,27 @@ export default function Activate() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [healAttempt]);
 
-  if (hasUsableLicense && !healFailed) {
-    if (healing) {
-      return (
-        <div className={`min-h-screen flex items-center justify-center ${isDark ? 'bg-[#0F1420]' : 'bg-gray-50'}`}>
-          <p className="text-sm text-gray-500 dark:text-gray-400">Reconnecting…</p>
+  if (hasUsableLicense) {
+    // A cached, unexpired license is not a reason to ask for the key again.
+    // If the local session cannot be healed, offer a retry instead.
+    return (
+      <div className={`min-h-screen flex items-center justify-center ${isDark ? 'bg-[#0F1420]' : 'bg-gray-50'}`}>
+        <div className="text-center space-y-3 px-6">
+          <p className="text-sm text-gray-500 dark:text-gray-400">
+            {healFailed ? (error || 'Could not reach the local Sana service.') : 'Reconnecting…'}
+          </p>
+          {healFailed && (
+            <button
+              type="button"
+              onClick={() => { setError(''); setHealFailed(false); setHealAttempt((n) => n + 1); }}
+              className="px-4 py-2 rounded-full text-sm font-semibold border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-white/5"
+            >
+              Retry
+            </button>
+          )}
         </div>
-      );
-    }
-    return null;
+      </div>
+    );
   }
 
   const reasonMessage = REASON_MESSAGES[searchParams.get('reason')] || '';
@@ -168,19 +178,55 @@ export default function Activate() {
       });
 
       if (result?.success) {
-        writeLicense({
+        // A successful activation whose expiry is already in the local past
+        // means this PC's clock is wrong — not that the key is bad. Navigating
+        // on would bounce straight back here (ClinicSetup re-checks local
+        // expiry), trapping the user in a loop with no explanation.
+        if (result.expires_at && new Date(result.expires_at).getTime() <= Date.now()) {
+          setError(
+            `The license server accepted this key, but this computer's date is set past the ` +
+              `license expiry (${new Date(result.expires_at).toLocaleDateString()}). ` +
+              'Correct the Windows date and time, then try again. No data was changed.'
+          );
+          return;
+        }
+        const current = readLicense();
+        const sameLicense = current?.license_id === result.license_id;
+        await writeLicense({
           license_id: result.license_id,
           expires_at: result.expires_at,
           plan: result.plan ?? null,
+          // Re-activating the same key on the same machine keeps the existing
+          // clinic setup. A different key starts setup from scratch.
+          ...(sameLicense
+            ? {}
+            : {
+                clinic_id: null,
+                clinic_name: null,
+                owner_name: null,
+                clinic_setup_complete: false,
+              }),
         });
         navigate('/setup', { replace: true });
       } else {
         setError(licenseErrorMessage(result?.error));
       }
     } catch (err) {
-      // Supabase errors carry .message; RPC-level failures carry { error: code }.
-      const code = err?.message && typeof err.message === 'string' && err.message.length < 64 ? err.message : null;
-      setError(licenseErrorMessage(code, err?.message || 'Activation failed. Please try again.'));
+      // RPC-level failures arrive as { error: code } above. Anything thrown
+      // here is a transport/server error: keep the cached license untouched.
+      const message = typeof err?.message === 'string' ? err.message : '';
+      const network =
+        err?.name === 'TypeError' ||
+        /failed to fetch|networkerror|network request failed|timeout|fetch/i.test(message);
+      const code = !network && message && message.length < 64 ? message : null;
+      setError(
+        licenseErrorMessage(
+          code,
+          network
+            ? 'Could not reach the license server. Your existing license was not changed. Please check your connection and try again.'
+            : message || 'The license server could not complete the request. Your existing license was not changed. Please try again.'
+        )
+      );
     } finally {
       setSubmitting(false);
     }
@@ -235,6 +281,14 @@ export default function Activate() {
                 <p className="text-sm text-gray-500 dark:text-gray-400">Enter the license key provided for your clinic.</p>
               </div>
             </div>
+
+            {existing?.license_id && isExpiredLocal(existing) && (
+              <div className="mt-5 text-sm px-4 py-2.5 rounded-lg bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-900/20 dark:text-amber-300 dark:border-amber-900/40">
+                The license stored on this device expired on{' '}
+                {new Date(existing.expires_at).toLocaleDateString()}. If that date looks wrong,
+                check the Windows date and time, then restart Sana.
+              </div>
+            )}
 
             <form onSubmit={handleSubmit} className="space-y-5 mt-6">
               <div>

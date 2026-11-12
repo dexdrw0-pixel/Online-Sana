@@ -10,11 +10,14 @@ import {
 } from '../pairing.js';
 import { listBackups, runBackup } from '../backup.js';
 import { get } from '../../db/index.js';
+import { readLanConfig } from '../lanConfig.js';
 import { ok, forbidden, notFound } from './util.js';
 
 /** GET /lan/status */
 function lanStatus(db, req, ctx) {
   const clinic = get(db, 'SELECT name FROM clinics WHERE id = ?', req.auth.clinicId);
+  const cfg = readLanConfig() || {};
+  const pairingCode = ctx.pairingCode || cfg.pairingCode || null;
   return ok({
     lanEligible: lanModeEnabled(),
     serverName: (clinic?.name ?? 'Sana') + ' (LAN Server)',
@@ -22,7 +25,11 @@ function lanStatus(db, req, ctx) {
     lanPort: ctx.port,
     lanServerUrl: `http://${ctx.hostname}:${ctx.port}`,
     serverId: ctx.serverId,
-    pc: ctx.pairingCode,
+    // `pc` is the legacy field name; `pairingCode` is what the Settings UI
+    // reads. Return both so older and current renderers work unchanged.
+    pc: pairingCode,
+    pairingCode,
+    autostart: !!cfg.autostart,
     names: { you: req.auth.user?.name ?? req.auth.user?.email ?? 'You' },
   });
 }
@@ -32,7 +39,7 @@ function regenerate(db, req, ctx) {
   if (!isTrustedLocal(req)) throw forbidden('Pairing code can only be regenerated from a trusted local request');
   const code = regeneratePairingCode();
   ctx.pairingCode = code;
-  return ok({ pc: code });
+  return ok({ pc: code, pairingCode: code });
 }
 
 /** GET /lan/devices */

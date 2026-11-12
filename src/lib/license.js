@@ -2,11 +2,15 @@
 // and thin wrappers around the Supabase license RPCs.
 //
 // Storage shape:
+//   Electron: encrypted cache owned by the main process
+//             (window.sanaDesktop.license, safeStorage/DPAPI on Windows).
+//             The license — including its expiry — is never written as
+//             plaintext, and hand-editing the blob makes decryption fail.
+//   Browser/dev fallback: localStorage['sana_license'] (plaintext; dev only).
 //   localStorage['sana_device_id'] -> string (stable random UUID)
-//   localStorage['sana_license']   -> JSON { license_id, expires_at, plan?,
-//                                            clinic_id?, clinic_setup_complete? }
 //
-// NEVER query the `licenses` table directly — always go through RPCs.
+// NEVER query the `licenses` or `license_activations` tables directly — always
+// go through RPCs.
 
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 import { apiFetch, getToken, setToken } from './apiClient';
@@ -53,7 +57,11 @@ export async function sha256Hex(input) {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export function readLicense() {
+function desktopLicenseApi() {
+  return (typeof window !== 'undefined' && window.sanaDesktop?.license) || null;
+}
+
+function readLegacyLicense() {
   try {
     const raw = localStorage.getItem(LICENSE_STORAGE_KEY);
     return raw ? JSON.parse(raw) : null;
@@ -62,23 +70,111 @@ export function readLicense() {
   }
 }
 
-export function writeLicense(patch) {
-  const current = readLicense() || {};
-  const next = { ...current, ...patch };
-  try {
-    localStorage.setItem(LICENSE_STORAGE_KEY, JSON.stringify(next));
-  } catch {
-    // ignore quota errors — in-memory state still lets this session continue
-  }
-  return next;
-}
-
-export function clearLicense() {
+function removeLegacyLicense() {
   try {
     localStorage.removeItem(LICENSE_STORAGE_KEY);
   } catch {
     // ignore
   }
+}
+
+let cachedLicense = null;
+let licenseHydrated = false;
+
+// Load the license cache once, before React mounts. In Electron this decrypts
+// the main-process blob; a legacy plaintext localStorage copy (from an older
+// build) is migrated into the encrypted store and then deleted.
+//
+// `force` re-reads after a failure. A transient read error (file briefly held
+// open by a virus scanner, encryption API not ready yet) must not be latched as
+// "no license", or a licensed clinic would be sent to the activation screen.
+export async function hydrateLicense({ force = false } = {}) {
+  if (licenseHydrated && !force) return cachedLicense;
+
+  const api = desktopLicenseApi();
+  if (!api) {
+    licenseHydrated = true;
+    cachedLicense = readLegacyLicense();
+    return cachedLicense;
+  }
+
+  let result = null;
+  try {
+    result = await api.get();
+  } catch {
+    result = { ok: false };
+  }
+
+  if (result?.ok && result.data && typeof result.data === 'object') {
+    cachedLicense = result.data;
+    licenseHydrated = true;
+    removeLegacyLicense(); // the encrypted copy is authoritative
+    return cachedLicense;
+  }
+
+  // No encrypted cache yet (first launch after upgrade) or it could not be
+  // decrypted: migrate/restore from the legacy plaintext copy when present.
+  const legacy = readLegacyLicense();
+  if (legacy && legacy.license_id) {
+    cachedLicense = legacy;
+    licenseHydrated = true;
+    try {
+      const saved = await api.set(legacy);
+      if (saved?.ok) removeLegacyLicense();
+    } catch {
+      // keep the legacy copy as a fallback so a clinic is never locked out
+    }
+    return cachedLicense;
+  }
+
+  cachedLicense = null;
+  // Only latch when the main process definitively reported "nothing stored"
+  // (ok: true, data: null). A read/decrypt failure stays unlatched so a retry
+  // can still recover the cache instead of falling through to activation.
+  if (result?.ok === true) licenseHydrated = true;
+  return null;
+}
+
+export function isLicenseHydrated() {
+  return licenseHydrated;
+}
+
+export function readLicense() {
+  if (licenseHydrated) return cachedLicense;
+  // Called before hydration (or in a plain browser): best-effort legacy read.
+  return readLegacyLicense();
+}
+
+export async function writeLicense(patch) {
+  const current = readLicense() || {};
+  const next = { ...current, ...patch };
+  cachedLicense = next;
+
+  const api = desktopLicenseApi();
+  if (api) {
+    try {
+      await api.set(next);
+      removeLegacyLicense();
+    } catch {
+      // Keep the in-memory state; the next write retries persistence.
+    }
+  } else {
+    try {
+      localStorage.setItem(LICENSE_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore quota errors — in-memory state still lets this session continue
+    }
+  }
+  return next;
+}
+
+export function clearLicense() {
+  cachedLicense = null;
+  const api = desktopLicenseApi();
+  if (api) {
+    Promise.resolve(api.clear()).catch(() => {});
+  }
+  removeLegacyLicense();
 }
 
 export function isExpiredLocal(license) {
@@ -98,7 +194,10 @@ function requireSupabase() {
   }
 }
 
-// POST-activation: { success, expires_at, plan, license_id } or { success: false, error }
+// POST-activation: { success, expires_at, plan, license_id, reactivated? }
+// or { success: false, error }.
+// Error codes: invalid_key, invalid_fingerprint, expired, revoked, disabled,
+// activation_limit_reached.
 export async function rpcActivateLicense({ keyHash, deviceFingerprint }) {
   requireSupabase();
   const { data, error } = await supabase.rpc('activate_license', {
@@ -109,7 +208,8 @@ export async function rpcActivateLicense({ keyHash, deviceFingerprint }) {
   return data;
 }
 
-// Background check: { valid, expires_at } or { valid: false, error }
+// Background check: { valid, expires_at } or { valid: false, error }.
+// Error codes: expired, revoked, disabled, not_activated, not_found.
 export async function rpcCheckLicenseStatus({ licenseId, deviceFingerprint }) {
   requireSupabase();
   const { data, error } = await supabase.rpc('check_license_status', {
@@ -133,17 +233,36 @@ export async function rpcLinkLicenseToClinic({ licenseId, clinicName, ownerName,
   return data;
 }
 
+// Definitive server verdicts that justify removing the cached local license.
+// Anything else (network failure, unknown server error, not_activated, …) must
+// keep the cached license so an outage cannot lock a working clinic out.
+export const TERMINAL_LICENSE_ERRORS = new Set(['expired', 'revoked', 'disabled']);
+
+export function isTerminalLicenseError(code) {
+  return TERMINAL_LICENSE_ERRORS.has(code);
+}
+
 // Map backend error codes to user-facing messages.
 export function licenseErrorMessage(code, fallback = 'Activation failed. Please try again.') {
   switch (code) {
     case 'invalid_key':
       return 'Invalid license key. Please check the key and try again.';
+    case 'invalid_fingerprint':
+      return 'Could not identify this device. Please restart Sana and try again.';
     case 'expired':
-      return 'This license has expired.';
-    case 'already_activated_elsewhere':
-      return 'This license is already active on another device.';
+      return 'This license has expired. Please contact support to renew it.';
     case 'revoked':
-      return 'This license has been revoked.';
+      return 'This license has been revoked. Please contact support.';
+    case 'disabled':
+      return 'This license has been disabled. Please contact support.';
+    case 'activation_limit_reached':
+      return 'Activation limit reached, contact support';
+    case 'not_activated':
+      return 'This device is not activated for this license. Please enter your license key again.';
+    case 'not_found':
+      return 'This license could not be found. Please check the key and try again.';
+    case 'already_activated_elsewhere':
+      return 'This license is already active on another device. Contact support to move it.';
     default:
       return fallback;
   }
@@ -172,6 +291,7 @@ export async function establishLocalSession({ licenseId, clinicName, ownerName, 
   }
   const data = await apiFetch('/auth/license', {
     method: 'POST',
+    timeoutMs: 15000,
     body: {
       license_id: licenseId,
       clinic_name: clinicName,

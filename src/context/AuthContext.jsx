@@ -18,14 +18,16 @@ export function AuthProvider({ children }) {
         return;
       }
       try {
-        const data = await apiFetch('/auth/me');
+        const data = await apiFetch('/auth/me', { timeoutMs: 15000 });
         if (!mounted) return;
         setClinic(data.clinic);
         setClinicId(data.clinic.id);
         setIsAuthenticated(true);
       } catch {
         if (!mounted) return;
-        clearToken();
+        // A timeout/network failure is not a logout. apiClient clears the
+        // token on a real 401; otherwise keep it so the route guard can offer
+        // a reconnect/retry instead of showing the activation page.
       } finally {
         if (mounted) setInitializing(false);
       }
