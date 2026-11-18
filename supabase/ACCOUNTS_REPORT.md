@@ -77,6 +77,7 @@ translated in EN/AR/FR and use the same light/dark theme.
 | File | Purpose |
 | --- | --- |
 | `supabase/migrations/002_accounts.sql` | Profiles, signup trigger, RLS, Storage, admin snippets |
+| `supabase/migrations/003_drop_chat_tables.sql` | Drops the unused `conversations` / `chat_messages` tables |
 | `src/lib/accountConfig.js` | `SUPPORT_CONTACT`, `PHONE_EMAIL_DOMAIN` |
 | `src/lib/account.js` | Phone normalisation, signup/signin/reset, profile/status helpers |
 | `src/components/auth/AuthLayout.jsx` | Shared auth shell matching the old activation design |
@@ -273,8 +274,8 @@ dark/light mode) is unchanged.
 ### Passed against the live project
 
 Target: `https://ejfzawyhudjxvrazvwqk.supabase.co`, using only the
-publishable/anon key (no `service_role` anywhere). `001_init.sql` and
-`002_accounts.sql` are applied.
+publishable/anon key (no `service_role` anywhere). `001_init.sql`,
+`002_accounts.sql` and `003_drop_chat_tables.sql` are applied.
 
 `node scripts/verify-accounts.mjs` — **48 passed, 0 failed** (one email account
 and one phone account created through the real signup endpoint):
@@ -289,6 +290,10 @@ and one phone account created through the real signup endpoint):
 
 This was confirmed again after the last signup retry, so the "Confirm email =
 off" setting is in effect.
+
+These runs covered 14 tenant tables. `003_drop_chat_tables.sql` then removed the
+unused `conversations` / `chat_messages` tables, and the script now checks the
+remaining 12.
 
 `node scripts/verify-accounts.mjs --isolation` after the admin activation
 `UPDATE` — **9 passed, 0 failed**:

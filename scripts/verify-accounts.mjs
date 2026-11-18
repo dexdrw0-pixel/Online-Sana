@@ -34,8 +34,10 @@ const TENANT_TABLES = [
   'patients', 'doctors', 'services', 'appointments', 'payments',
   'treatment_plans', 'treatment_plan_items', 'treatment_plan_status_history',
   'patient_notes', 'patient_files', 'inventory_items',
-  'inventory_transactions', 'conversations', 'chat_messages',
+  'inventory_transactions',
 ];
+// conversations / chat_messages are not listed: 003_drop_chat_tables.sql
+// removes them, and nothing in src/ uses them.
 
 function loadEnvFile() {
   const file = path.join(repoRoot, '.env');
