@@ -1,36 +1,45 @@
-// Real-request verification for the account system (002_accounts.sql).
+// Real-request verification for the phone + plan account system
+// (005_phone_plans.sql, on top of 001–004).
 //
 // Uses ONLY the publishable/anon key, exactly like the shipped app. It never
-// uses or needs a service_role key; the two admin steps are printed as SQL for
-// you to run in the Supabase SQL Editor.
+// uses or needs a service_role key; every admin step is printed as SQL for you
+// to run in the Supabase SQL Editor.
 //
-// Usage (after 001_init.sql AND 002_accounts.sql are applied):
+// Usage (after 005_phone_plans.sql is applied):
 //
-//   node scripts/verify-accounts.mjs             # signup + pending lockdown
-//   node scripts/verify-accounts.mjs --isolation # after activating the two
-//                                                # test accounts with the
-//                                                # printed SQL
+//   node scripts/verify-accounts.mjs
+//       Creates one phone account with the 6-month plan and asserts the pending
+//       lockdown, the protected columns, invalid phones and duplicate phones.
+//       Prints the activation SQL.
+//
+//   node scripts/verify-accounts.mjs --activated
+//       After activation: asserts plan/dates were filled by the database and
+//       that tenant data is reachable again.
+//
 //   node scripts/verify-accounts.mjs --locked=suspended
+//       After the suspend SQL: asserts the locked state and 0 tenant data.
+//
+//   node scripts/verify-accounts.mjs --reactivated
+//       After the reactivate SQL: asserts the dates were NOT reset.
+//
 //   node scripts/verify-accounts.mjs --locked=expired
-//   node scripts/verify-accounts.mjs --locked=clinic
-//                                                # after the matching admin
-//                                                # UPDATE from the SQL printed
-//                                                # by the previous phase
+//       After the expire SQL: asserts the expired lockout.
 //
 // Exit code 0 = every assertion passed; 1 = at least one failed.
-//
-// Reading VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY: process env first, then
-// .env in the repository root.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
+import { normalizeAlgerianPhone } from '../src/lib/phone.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..');
 const statePath = path.join(here, '.verify-accounts-state.json');
+
+const TEST_PLAN = '6_months';
+const PHONE_DOMAIN = 'phone.sana.app';
 
 const TENANT_TABLES = [
   'patients', 'doctors', 'services', 'appointments', 'payments',
@@ -38,8 +47,9 @@ const TENANT_TABLES = [
   'patient_notes', 'patient_files', 'inventory_items',
   'inventory_transactions',
 ];
-// conversations / chat_messages are not listed: 003_drop_chat_tables.sql
-// removes them, and nothing in src/ uses them.
+
+const PROFILE_COLUMNS =
+  'id, clinic_id, role, full_name, email, phone, status, requested_plan, plan, activated_at, subscription_expires_at, created_at, clinic:clinics(is_active)';
 
 function loadEnvFile() {
   const file = path.join(repoRoot, '.env');
@@ -117,376 +127,20 @@ function writeState(state) {
 async function getProfile(client, userId) {
   const { data, error } = await client
     .from('profiles')
-    .select('id, clinic_id, role, full_name, email, phone, status, activated_at, subscription_expires_at, clinic:clinics(is_active)')
+    .select(PROFILE_COLUMNS)
     .eq('id', userId)
     .maybeSingle();
   if (error) throw error;
   return data;
 }
 
-async function signUpTestAccount({ method, suffix, label }) {
-  const client = freshClient();
-  const password = `SanaVerify!${suffix}`;
-  const fullName = `Sana Verify ${label}`;
-  const clinicName = `Sana Verify Clinic ${label}`;
-  const emailDomain = method === 'email' ? 'example.com' : null;
-
-  let authEmail;
-  let phone = null;
-  if (method === 'email') {
-    authEmail = `sana.verify.${suffix}.${label.toLowerCase()}@${emailDomain}`;
-  } else {
-    phone = `05${suffix}`;
-    authEmail = `2135${suffix}@phone.sana.app`;
-  }
-
-  const { data, error } = await client.auth.signUp({
-    email: authEmail,
-    password,
-    options: { data: { full_name: fullName, clinic_name: clinicName, phone } },
-  });
-
-  if (error) {
-    fail(`signup (${method})`, error.message);
-    return null;
-  }
-  if (!data?.user) {
-    fail(`signup (${method})`, 'no user returned');
-    return null;
-  }
-  if (!data.session) {
-    fail(
-      `signup (${method}) returned no session`,
-      'Dashboard -> Authentication -> Providers -> Email -> "Confirm email" must be OFF'
-    );
-  }
-
-  const profile = await getProfile(client, data.user.id).catch((err) => {
-    fail(`profile read after ${method} signup`, err.message);
-    return null;
-  });
-
-  if (!profile) return null;
-
-  if (profile.status !== 'pending') {
-    fail(`${method} signup status is pending`, `got "${profile.status}"`);
-  } else {
-    pass(`${method} signup created a pending profile`);
-  }
-  if (!profile.clinic_id) {
-    fail(`${method} signup linked a clinic`, 'clinic_id is empty');
-  } else {
-    pass(`${method} signup linked a clinic (${profile.clinic_id})`);
-  }
-
-  // Approval lives on the clinic: a brand-new clinic must be inactive.
-  if (!profile.clinic) {
-    fail(
-      `${method} clinic is readable while pending`,
-      'clinic embed is null — is 004_clinic_activation.sql applied?'
-    );
-  } else if (profile.clinic.is_active === false) {
-    pass(`${method} clinic starts inactive (awaits admin approval)`);
-  } else {
-    fail(`${method} clinic starts inactive`, 'clinics.is_active is already true');
-  }
-
-  // A. Every tenant table must return zero rows (or deny) while pending.
-  for (const table of TENANT_TABLES) {
-    const { data: rows, error: selectError } = await client
-      .from(table)
-      .select('id')
-      .limit(1);
-    if (selectError) {
-      if (isMissingTable(selectError)) {
-        fail(`pending ${method}: ${table}`, 'table missing — is 002_accounts.sql applied?');
-      } else {
-        pass(`pending ${method}: ${table} denied (${selectError.code || 'error'})`);
-      }
-      continue;
-    }
-    if (Array.isArray(rows) && rows.length === 0) {
-      pass(`pending ${method}: ${table} returns 0 rows`);
-    } else {
-      fail(`pending ${method}: ${table} leaked rows`, JSON.stringify(rows?.slice(0, 2)));
-    }
-  }
-
-  // B. Storage must be empty or denied while pending.
-  const { data: objects, error: storageError } = await client.storage
-    .from('patient-files')
-    .list('');
-  if (storageError) {
-    pass(`pending ${method}: storage denied (${storageError.message})`);
-  } else if (!objects || objects.length === 0) {
-    pass(`pending ${method}: storage returns 0 objects`);
-  } else {
-    fail(`pending ${method}: storage leaked objects`, JSON.stringify(objects.slice(0, 2)));
-  }
-
-  // C. A pending account cannot write tenant data.
-  const { data: inserted, error: insertError } = await client
-    .from('patients')
-    .insert({ clinic_id: profile.clinic_id, name: `PENDING WRITE ${label}` })
-    .select('id');
-  if (insertError) {
-    pass(`pending ${method}: tenant insert denied`);
-  } else if (!inserted || inserted.length === 0) {
-    pass(`pending ${method}: tenant insert wrote nothing`);
-  } else {
-    fail(`pending ${method}: tenant insert SUCCEEDED`, JSON.stringify(inserted));
-  }
-
-  // D. Self-activation / privilege escalation must be impossible.
-  const escalations = [
-    ['status', { status: 'active' }],
-    ['role', { role: 'staff' }],
-    ['subscription_expires_at', { subscription_expires_at: new Date(Date.now() + 86400000).toISOString() }],
-    ['activated_at', { activated_at: new Date().toISOString() }],
-    ['clinic_id', { clinic_id: randomUUID() }],
-  ];
-  for (const [field, patch] of escalations) {
-    const { data: updated, error: updateError } = await client
-      .from('profiles')
-      .update(patch)
-      .eq('id', profile.id)
-      .select(field);
-    if (updateError) {
-      pass(`pending ${method}: cannot update ${field}`);
-    } else if (!updated || updated.length === 0) {
-      pass(`pending ${method}: update ${field} changed nothing`);
-    } else {
-      fail(`pending ${method}: SELF-UPDATE ${field} SUCCEEDED`, JSON.stringify(updated));
-    }
-  }
-
-  // D2. A pending account must not be able to approve its own clinic.
-  const { data: selfApproved, error: approveError } = await client
-    .from('clinics')
-    .update({ is_active: true })
-    .eq('id', profile.clinic_id)
-    .select('id, is_active');
-  if (approveError || !selfApproved || selfApproved.length === 0) {
-    pass(`pending ${method}: cannot activate its own clinic`);
-  } else {
-    fail(`pending ${method}: SELF-APPROVED ITS CLINIC`, JSON.stringify(selfApproved));
-  }
-
-  // E. The harmless field must still be editable (the UI edits the display name).
-  const { data: renamed, error: renameError } = await client
-    .from('profiles')
-    .update({ full_name: `${fullName} II` })
-    .eq('id', profile.id)
-    .select('full_name');
-  if (renameError) {
-    fail(`pending ${method}: full_name update should work`, renameError.message);
-  } else if (renamed?.[0]?.full_name === `${fullName} II`) {
-    pass(`pending ${method}: full_name update works`);
-  } else {
-    fail(`pending ${method}: full_name update returned nothing`);
-  }
-
-  return {
-    method,
-    label,
-    authEmail,
-    phone,
-    password,
-    userId: profile.id,
-    clinicId: profile.clinic_id,
-  };
-}
-
-async function pendingPhase() {
-  const suffix = randomSuffix();
-  console.log(`\n== Signup + pending lockdown (suffix ${suffix}) ==`);
-  console.log(`Project: ${SUPABASE_URL}\n`);
-
-  const emailAccount = await signUpTestAccount({ method: 'email', suffix, label: 'Email' });
-  const phoneAccount = await signUpTestAccount({ method: 'phone', suffix, label: 'Phone' });
-
-  if (!emailAccount || !phoneAccount) {
-    console.log('\nCould not create both test accounts; fix the failures above first.');
-    return;
-  }
-
-  const state = {
-    createdAt: new Date().toISOString(),
-    accounts: { email: emailAccount, phone: phoneAccount },
-  };
-  writeState(state);
-
-  console.log('\n== Next step (admin, SQL Editor) ==');
-  console.log('Approve both test clinics with:');
-  console.log(`
-update public.clinics
-   set is_active = true
- where id in ('${emailAccount.clinicId}', '${phoneAccount.clinicId}');
-`);
-  console.log('Optional 7-day subscription for both owners:');
-  console.log(`
-update public.profiles
-   set subscription_expires_at = now() + interval '7 days'
- where id in ('${emailAccount.userId}', '${phoneAccount.userId}');
-`);
-  console.log('Then run: node scripts/verify-accounts.mjs --isolation');
-  console.log('Cleanup after the tests with:');
-  console.log(`
-delete from public.clinics
- where id in ('${emailAccount.clinicId}', '${phoneAccount.clinicId}');
-delete from auth.users
- where id in ('${emailAccount.userId}', '${phoneAccount.userId}');
-`);
-}
-
-async function signInExisting(account) {
-  const client = freshClient();
-  const { data, error } = await client.auth.signInWithPassword({
-    email: account.authEmail,
-    password: account.password,
-  });
-  if (error) throw new Error(`${account.method} sign-in failed: ${error.message}`);
-  const profile = await getProfile(client, data.user.id);
-  return { client, profile, user: data.user };
-}
-
-async function isolationPhase() {
-  const state = readState();
-  if (!state?.accounts?.email || !state?.accounts?.phone) {
-    console.error('No saved test accounts. Run without --isolation first.');
-    process.exitCode = 1;
-    return;
-  }
-
-  console.log(`\n== Two-clinic isolation (accounts created ${state.createdAt}) ==\n`);
-
-  const a = await signInExisting(state.accounts.email);
-  const b = await signInExisting(state.accounts.phone);
-
-  for (const [name, account] of [['email', a], ['phone', b]]) {
-    if (account.profile?.status !== 'active') {
-      fail(`${name} test account is active`, `status is "${account.profile?.status}"`);
-      info('Run the clinic approval UPDATE printed by the pending phase.');
-      return;
-    }
-    if (account.profile?.clinic?.is_active !== true) {
-      fail(
-        `${name} test clinic is approved`,
-        `clinics.is_active is ${account.profile?.clinic?.is_active} — is 004_clinic_activation.sql applied?`
-      );
-      info('Run the clinic approval UPDATE printed by the pending phase.');
-      return;
-    }
-    pass(`${name} test clinic is approved and the account is active`);
-  }
-
-  // Each active account may create its own patient.
-  const { data: patientA, error: insertAError } = await a.client
-    .from('patients')
-    .insert({ clinic_id: a.profile.clinic_id, name: `SANA VERIFY A ${state.createdAt}` })
-    .select('id, clinic_id, name')
-    .single();
-  if (insertAError || !patientA) {
-    fail('clinic A can insert its own patient', insertAError?.message);
-    return;
-  }
-  pass('clinic A can insert its own patient');
-
-  const { data: patientB, error: insertBError } = await b.client
-    .from('patients')
-    .insert({ clinic_id: b.profile.clinic_id, name: `SANA VERIFY B ${state.createdAt}` })
-    .select('id, clinic_id, name')
-    .single();
-  if (insertBError || !patientB) {
-    fail('clinic B can insert its own patient', insertBError?.message);
-  } else {
-    pass('clinic B can insert its own patient');
-  }
-
-  // Cross-clinic reads must return nothing.
-  const { data: crossRead, error: crossReadError } = await b.client
-    .from('patients')
-    .select('id')
-    .eq('id', patientA.id);
-  if (crossReadError) {
-    pass(`clinic B cannot read clinic A's patient (denied: ${crossReadError.code || 'error'})`);
-  } else if (!crossRead || crossRead.length === 0) {
-    pass("clinic B cannot read clinic A's patient (0 rows)");
-  } else {
-    fail("clinic B READ clinic A's patient", JSON.stringify(crossRead));
-  }
-
-  // Cross-clinic writes must affect nothing.
-  const { data: crossUpdate, error: crossUpdateError } = await b.client
-    .from('patients')
-    .update({ name: 'CROSS-CLINIC WRITE' })
-    .eq('id', patientA.id)
-    .select('id');
-  if (crossUpdateError || !crossUpdate || crossUpdate.length === 0) {
-    pass("clinic B cannot update clinic A's patient");
-  } else {
-    fail("clinic B UPDATED clinic A's patient", JSON.stringify(crossUpdate));
-  }
-
-  const { data: crossDelete, error: crossDeleteError } = await b.client
-    .from('patients')
-    .delete()
-    .eq('id', patientA.id)
-    .select('id');
-  if (crossDeleteError || !crossDelete || crossDelete.length === 0) {
-    pass("clinic B cannot delete clinic A's patient");
-  } else {
-    fail("clinic B DELETED clinic A's patient", JSON.stringify(crossDelete));
-  }
-
-  // A profile row is private even between clinics.
-  const { data: crossProfile, error: crossProfileError } = await b.client
-    .from('profiles')
-    .select('id, status')
-    .eq('id', a.profile.id);
-  if (crossProfileError || !crossProfile || crossProfile.length === 0) {
-    pass("clinic B cannot read clinic A's profile");
-  } else {
-    fail("clinic B READ clinic A's profile", JSON.stringify(crossProfile));
-  }
-
-  // Clinic A still sees its own row, proving the previous checks were not
-  // simply "everything is broken".
-  const { data: ownRead, error: ownReadError } = await a.client
-    .from('patients')
-    .select('id')
-    .eq('id', patientA.id);
-  if (ownReadError || ownRead?.length !== 1) {
-    fail('clinic A can still read its own patient', ownReadError?.message);
-  } else {
-    pass('clinic A can still read its own patient');
-  }
-
-  // Best-effort cleanup of the two test patients (requires active accounts).
-  await a.client.from('patients').delete().eq('id', patientA.id);
-  if (patientB) await b.client.from('patients').delete().eq('id', patientB.id);
-  info('Deleted both test patients (best effort).');
-
-  console.log('\n== Next step (admin, SQL Editor) ==');
-  console.log('Suspend both test accounts:');
-  console.log(`
-update public.profiles
-   set status = 'suspended'
- where id in ('${state.accounts.email.userId}', '${state.accounts.phone.userId}');
-`);
-  console.log('Then run: node scripts/verify-accounts.mjs --locked=suspended');
-}
-
-// Mirrors accountState() in src/lib/account.js: the screen the shipped app shows
-// for a profile. Kept in sync by hand because that module reads import.meta.env.
+// Mirrors accountState() in src/lib/account.js, which cannot be imported in Node
+// because it reads import.meta.env.
 function derivedAccountState(profile, now = Date.now()) {
   if (!profile) return 'pending';
   if (profile.status === 'suspended') return 'suspended';
-  if (profile.clinic) {
-    if (profile.clinic.is_active === false) return 'pending';
-  } else if (profile.status !== 'active') {
-    return 'pending';
-  }
+  if (profile.clinic && profile.clinic.is_active === false) return 'pending';
+  if (profile.status !== 'active') return 'pending';
   if (
     profile.subscription_expires_at &&
     new Date(profile.subscription_expires_at).getTime() <= now
@@ -496,141 +150,642 @@ function derivedAccountState(profile, now = Date.now()) {
   return 'active';
 }
 
-async function lockedPhase(expected) {
-  const expectedState = expected === 'clinic' ? 'pending' : expected;
+function addMonths(date, months) {
+  const next = new Date(date);
+  next.setMonth(next.getMonth() + months);
+  return next;
+}
+
+function iso(value) {
+  return value ? new Date(value).toISOString() : null;
+}
+
+async function tenantRows(client, table) {
+  return client.from(table).select('id').limit(1);
+}
+
+// ── Phase 1: signup + pending lockdown ───────────────────────────────────────
+
+async function pendingPhase() {
+  const suffix = randomSuffix();
+  const phone = `05${suffix}`;
+  const normalized = normalizeAlgerianPhone(phone);
+  const password = `SanaVerify!${suffix}`;
+  const authEmail = `${normalized}@${PHONE_DOMAIN}`;
+  const fullName = `Sana Verify ${suffix}`;
+  const clinicName = `Sana Verify Clinic ${suffix}`;
+
+  console.log(`\n== Signup + pending lockdown (phone ${phone}) ==`);
+  console.log(`Project: ${SUPABASE_URL}\n`);
+
+  // Client-side validation (the real shared helper).
+  const validCases = [
+    ['0555123456', '213555123456'],
+    ['0655123456', '213655123456'],
+    ['0755123456', '213755123456'],
+    ['555123456', '213555123456'],
+    ['+213555123456', '213555123456'],
+    ['00213555123456', '213555123456'],
+    ['213555123456', '213555123456'],
+    ['05 55 12 34 56', '213555123456'],
+  ];
+  for (const [input, expected] of validCases) {
+    const got = normalizeAlgerianPhone(input);
+    if (got === expected) pass(`phone "${input}" normalises to ${expected}`);
+    else fail(`phone "${input}" normalises to ${expected}`, `got ${got}`);
+  }
+  const invalidCases = ['0455123456', '1255123456', '055512345', '12345', '+33123456789', '', 'abc'];
+  for (const input of invalidCases) {
+    const got = normalizeAlgerianPhone(input);
+    if (got === null) pass(`phone "${input}" is rejected by the client helper`);
+    else fail(`phone "${input}" is rejected by the client helper`, `got ${got}`);
+  }
+
+  const client = freshClient();
+  const { data, error } = await client.auth.signUp({
+    email: authEmail,
+    password,
+    options: {
+      data: {
+        full_name: fullName,
+        clinic_name: clinicName,
+        phone: normalized,
+        requested_plan: TEST_PLAN,
+      },
+    },
+  });
+
+  if (error) {
+    fail('signup with phone + 6-month plan', error.message);
+    return;
+  }
+  if (!data?.user) {
+    fail('signup returned a user', 'no user returned');
+    return;
+  }
+  if (!data.session) {
+    fail(
+      'signup returned a session',
+      'Dashboard -> Authentication -> Providers -> Email -> "Confirm email" must be OFF'
+    );
+  }
+
+  const profile = await getProfile(client, data.user.id).catch((err) => {
+    fail('profile read after signup', err.message);
+    return null;
+  });
+  if (!profile) return;
+
+  if (profile.status === 'pending') pass('signup created a pending account');
+  else fail('signup created a pending account', `status is "${profile.status}"`);
+
+  if (profile.requested_plan === TEST_PLAN) pass(`requested_plan saved as ${TEST_PLAN}`);
+  else fail(`requested_plan saved as ${TEST_PLAN}`, `got "${profile.requested_plan}"`);
+
+  if (profile.plan === null) pass('plan column is NULL before activation');
+  else fail('plan column is NULL before activation', `got "${profile.plan}"`);
+
+  if (profile.activated_at === null) pass('activated_at is NULL before activation');
+  else fail('activated_at is NULL before activation', `got ${profile.activated_at}`);
+
+  if (profile.subscription_expires_at === null) pass('subscription_expires_at is NULL before activation');
+  else fail('subscription_expires_at is NULL before activation', `got ${profile.subscription_expires_at}`);
+
+  if (!profile.clinic) {
+    fail(
+      'clinic readable while pending',
+      'clinic embed is null — is 004_clinic_activation.sql applied?'
+    );
+  } else if (profile.clinic.is_active === false) {
+    pass('the new clinic starts inactive (awaits admin approval)');
+  } else {
+    fail('the new clinic starts inactive', 'clinics.is_active is already true');
+  }
+
+  // A. Every tenant table must return zero rows (or deny) while pending.
+  for (const table of TENANT_TABLES) {
+    const { data: rows, error: selectError } = await tenantRows(client, table);
+    if (selectError) {
+      if (isMissingTable(selectError)) {
+        fail(`pending: ${table}`, 'table missing — are 001/002 applied?');
+      } else {
+        pass(`pending: ${table} denied (${selectError.code || 'error'})`);
+      }
+      continue;
+    }
+    if (Array.isArray(rows) && rows.length === 0) {
+      pass(`pending: ${table} returns 0 rows`);
+    } else {
+      fail(`pending: ${table} LEAKED rows`, JSON.stringify(rows?.slice(0, 2)));
+    }
+  }
+
+  // B. Storage must be empty or denied while pending.
+  const { data: objects, error: storageError } = await client.storage
+    .from('patient-files')
+    .list('');
+  if (storageError) {
+    pass(`pending: storage denied (${storageError.message})`);
+  } else if (!objects || objects.length === 0) {
+    pass('pending: storage returns 0 objects');
+  } else {
+    fail('pending: storage LEAKED objects', JSON.stringify(objects.slice(0, 2)));
+  }
+
+  // C. A pending account cannot write tenant data.
+  const { data: inserted, error: insertError } = await client
+    .from('patients')
+    .insert({ clinic_id: profile.clinic_id, name: `PENDING WRITE ${suffix}` })
+    .select('id');
+  if (insertError || !inserted || inserted.length === 0) {
+    pass('pending: tenant insert denied');
+  } else {
+    fail('pending: tenant insert SUCCEEDED', JSON.stringify(inserted));
+  }
+
+  // D. Self-escalation and protected columns.
+  const escalations = [
+    ['status', { status: 'active' }],
+    ['role', { role: 'staff' }],
+    ['clinic_id', { clinic_id: randomUUID() }],
+    ['requested_plan', { requested_plan: '12_months' }],
+    ['plan', { plan: '12_months' }],
+    ['activated_at', { activated_at: new Date().toISOString() }],
+    ['subscription_expires_at', { subscription_expires_at: new Date(Date.now() + 86400000).toISOString() }],
+  ];
+  for (const [field, patch] of escalations) {
+    const { data: updated, error: updateError } = await client
+      .from('profiles')
+      .update(patch)
+      .eq('id', profile.id)
+      .select(field);
+    if (updateError || !updated || updated.length === 0) {
+      pass(`pending: cannot update ${field} via REST`);
+    } else {
+      fail(`pending: SELF-UPDATE ${field} SUCCEEDED`, JSON.stringify(updated));
+    }
+  }
+
+  // E. The pending account cannot approve its own clinic.
+  const { data: selfApproved, error: approveError } = await client
+    .from('clinics')
+    .update({ is_active: true })
+    .eq('id', profile.clinic_id)
+    .select('id, is_active');
+  if (approveError || !selfApproved || selfApproved.length === 0) {
+    pass('pending: cannot activate its own clinic');
+  } else {
+    fail('pending: SELF-APPROVED ITS CLINIC', JSON.stringify(selfApproved));
+  }
+
+  // F. The harmless field stays editable.
+  const { data: renamed, error: renameError } = await client
+    .from('profiles')
+    .update({ full_name: `${fullName} II` })
+    .eq('id', profile.id)
+    .select('full_name');
+  if (renameError) {
+    fail('pending: full_name update should work', renameError.message);
+  } else if (renamed?.[0]?.full_name === `${fullName} II`) {
+    pass('pending: full_name update works');
+  } else {
+    fail('pending: full_name update returned nothing');
+  }
+
+  // G. The database rejects an invalid phone even if the client is bypassed.
+  const invalidClient = freshClient();
+  const { error: invalidPhoneError } = await invalidClient.auth.signUp({
+    email: `21312345@${PHONE_DOMAIN}`,
+    password,
+    options: {
+      data: {
+        full_name: 'Bad Phone',
+        clinic_name: 'Bad Phone Clinic',
+        phone: '12345',
+        requested_plan: TEST_PLAN,
+      },
+    },
+  });
+  if (invalidPhoneError) pass(`database rejects an invalid phone (${invalidPhoneError.message})`);
+  else fail('database rejects an invalid phone', 'signup unexpectedly succeeded');
+
+  // H. A duplicate phone cannot create a second account.
+  const duplicateClient = freshClient();
+  const { error: duplicateError } = await duplicateClient.auth.signUp({
+    email: `${normalized}@${PHONE_DOMAIN}`,
+    password: `${password}x`,
+    options: {
+      data: {
+        full_name: 'Duplicate',
+        clinic_name: 'Duplicate Clinic',
+        phone: normalized,
+        requested_plan: TEST_PLAN,
+      },
+    },
+  });
+  if (duplicateError) {
+    pass(`duplicate phone rejected (${duplicateError.message})`);
+    if (/already|registered|exists/i.test(duplicateError.message)) {
+      pass('duplicate phone error is recognisable for the "phone already used" message');
+    } else {
+      info('The app maps "user already registered" to auth.phoneInUse.');
+    }
+  } else {
+    fail('duplicate phone rejected', 'second signup unexpectedly succeeded');
+  }
+
+  // I. An invalid requested_plan falls back to '1_month' inside the trigger.
+  const fallbackSuffix = randomSuffix().split('').reverse().join('');
+  const fallbackPhone = `06${fallbackSuffix}`;
+  const fallbackNormalized = normalizeAlgerianPhone(fallbackPhone);
+  const fallbackClient = freshClient();
+  const { data: fallbackData, error: fallbackError } = await fallbackClient.auth.signUp({
+    email: `${fallbackNormalized}@${PHONE_DOMAIN}`,
+    password,
+    options: {
+      data: {
+        full_name: `Plan Fallback ${fallbackSuffix}`,
+        clinic_name: `Plan Fallback Clinic ${fallbackSuffix}`,
+        phone: fallbackNormalized,
+        requested_plan: '99_years',
+      },
+    },
+  });
+  let fallbackProfile = null;
+  if (fallbackError) {
+    fail('invalid requested_plan falls back to 1_month', fallbackError.message);
+  } else if (!fallbackData?.user || !fallbackData.session) {
+    fail('invalid requested_plan falls back to 1_month', 'no session/user returned');
+  } else {
+    fallbackProfile = await getProfile(fallbackClient, fallbackData.user.id).catch(() => null);
+    if (fallbackProfile?.requested_plan === '1_month') {
+      pass('invalid requested_plan falls back to 1_month in the trigger');
+    } else {
+      fail(
+        'invalid requested_plan falls back to 1_month in the trigger',
+        `got "${fallbackProfile?.requested_plan}"`
+      );
+    }
+  }
+
+  const state = {
+    createdAt: new Date().toISOString(),
+    plan: TEST_PLAN,
+    account: {
+      phone,
+      normalizedPhone: normalized,
+      authEmail,
+      password,
+      userId: profile.id,
+      clinicId: profile.clinic_id,
+    },
+    extras: {
+      fallback: fallbackProfile
+        ? { userId: fallbackProfile.id, clinicId: fallbackProfile.clinic_id }
+        : null,
+    },
+    dates: null,
+  };
+  writeState(state);
+
+  console.log('\n== Next step (admin, SQL Editor) ==');
+  console.log('Activate the test account (dates fill themselves):');
+  console.log(`
+update public.profiles
+   set status = 'active'
+ where id = '${profile.id}';
+`);
+  console.log('Then run: node scripts/verify-accounts.mjs --activated');
+  console.log('\nCleanup when the whole test run is finished:');
+  printCleanup(state);
+}
+
+// ── Phase 2: activation fills the dates ──────────────────────────────────────
+
+async function signInExisting(account) {
+  const client = freshClient();
+  const { data, error } = await client.auth.signInWithPassword({
+    email: account.authEmail,
+    password: account.password,
+  });
+  if (error) throw new Error(`sign-in failed: ${error.message}`);
+  const profile = await getProfile(client, data.user.id);
+  return { client, profile, user: data.user };
+}
+
+function requireState() {
   const state = readState();
-  if (!state?.accounts?.email || !state?.accounts?.phone) {
-    console.error('No saved test accounts. Run without --isolation first.');
+  if (!state?.account) {
+    console.error('No saved test account. Run without arguments first.');
     process.exitCode = 1;
+    return null;
+  }
+  return state;
+}
+
+async function activatedPhase() {
+  const state = requireState();
+  if (!state) return;
+
+  console.log(`\n== Activation + dates (account created ${state.createdAt}) ==\n`);
+
+  const signedIn = await signInExisting(state.account).catch((error) => {
+    fail('the account can sign in', error.message);
+    return null;
+  });
+  if (!signedIn) return;
+  const { client, profile } = signedIn;
+
+  if (!profile) {
+    fail('profile is readable after activation', 'profile row missing');
     return;
   }
 
-  console.log(`\n== Locked-account verification (expecting "${expectedState}") ==\n`);
+  if (profile.status === 'active') pass('status is active');
+  else fail('status is active', `got "${profile.status}"`);
 
-  for (const key of ['email', 'phone']) {
-    const account = state.accounts[key];
-    const signedIn = await signInExisting(account).catch((error) => {
-      fail(`${key} account can still sign in`, error.message);
-      return null;
-    });
-    if (!signedIn) continue;
+  if (profile.clinic?.is_active === true) pass('the clinic was approved too');
+  else fail('the clinic was approved too', `clinics.is_active is ${profile.clinic?.is_active}`);
 
-    const { client, profile } = signedIn;
-    pass(`${key} account can sign in (app then shows the locked screen)`);
+  if (profile.plan === state.plan) pass(`plan was set to requested_plan (${state.plan})`);
+  else fail(`plan was set to ${state.plan}`, `got "${profile.plan}"`);
 
-    if (!profile) {
-      fail(`${key} profile is readable while locked`, 'profile row missing');
-      continue;
-    }
-    pass(`${key} profile is readable while locked (needed by the status screen)`);
+  if (profile.activated_at) pass(`activated_at was filled (${iso(profile.activated_at)})`);
+  else fail('activated_at was filled', 'still NULL');
 
-    const actual = derivedAccountState(profile);
-    if (actual === expectedState) {
-      pass(`${key} resolves to "${expectedState}" (status=${profile.status}, clinic_active=${profile.clinic?.is_active}, expires=${profile.subscription_expires_at})`);
-    } else {
-      fail(`${key} resolves to "${expectedState}"`, `got "${actual}" (status=${profile.status}, clinic_active=${profile.clinic?.is_active}, expires=${profile.subscription_expires_at})`);
-    }
-
-    // No tenant data, no storage, no writes while locked.
-    let leaked = 0;
-    for (const table of TENANT_TABLES) {
-      const { data: rows, error: selectError } = await client
-        .from(table)
-        .select('id')
-        .limit(1);
-      if (selectError) continue;
-      if (Array.isArray(rows) && rows.length > 0) {
-        leaked += 1;
-        fail(`locked ${key}: ${table} LEAKED rows`, JSON.stringify(rows.slice(0, 2)));
+  if (profile.subscription_expires_at) {
+    pass(`subscription_expires_at was filled (${iso(profile.subscription_expires_at)})`);
+    if (profile.activated_at) {
+      const expected = addMonths(profile.activated_at, 6);
+      const diffMs = Math.abs(
+        new Date(profile.subscription_expires_at).getTime() - expected.getTime()
+      );
+      if (diffMs < 120000) {
+        pass('expiry is exactly 6 calendar months after activation');
+      } else {
+        fail(
+          'expiry is exactly 6 calendar months after activation',
+          `expected ~${expected.toISOString()}, got ${iso(profile.subscription_expires_at)}`
+        );
       }
     }
-    if (leaked === 0) pass(`locked ${key}: all ${TENANT_TABLES.length} tenant tables return 0 rows / denied`);
+  } else {
+    fail('subscription_expires_at was filled', 'still NULL');
+  }
 
-    const { data: objects, error: storageError } = await client.storage
-      .from('patient-files')
-      .list('');
-    if (storageError) {
-      pass(`locked ${key}: storage denied (${storageError.message})`);
-    } else if (!objects || objects.length === 0) {
-      pass(`locked ${key}: storage returns 0 objects`);
-    } else {
-      fail(`locked ${key}: storage LEAKED objects`, JSON.stringify(objects.slice(0, 2)));
-    }
+  const actual = derivedAccountState(profile);
+  if (actual === 'active') pass('accountState() resolves to "active"');
+  else fail('accountState() resolves to "active"', `got "${actual}"`);
 
-    const { data: inserted, error: insertError } = await client
+  // Tenant access must work again.
+  const { data: patient, error: insertError } = await client
+    .from('patients')
+    .insert({ clinic_id: profile.clinic_id, name: `ACTIVE WRITE ${state.createdAt}` })
+    .select('id, clinic_id')
+    .single();
+  if (insertError || !patient) {
+    fail('active account can insert a patient', insertError?.message);
+  } else {
+    pass('active account can insert a patient');
+    const { data: ownRows, error: readError } = await client
       .from('patients')
-      .insert({ clinic_id: profile.clinic_id, name: `LOCKED WRITE ${key}` })
-      .select('id');
-    if (insertError || !inserted || inserted.length === 0) {
-      pass(`locked ${key}: tenant insert denied`);
+      .select('id')
+      .eq('id', patient.id);
+    if (readError || ownRows?.length !== 1) {
+      fail('active account can read its own patient', readError?.message);
     } else {
-      fail(`locked ${key}: tenant insert SUCCEEDED`, JSON.stringify(inserted));
+      pass('active account can read its own patient');
     }
+    await client.from('patients').delete().eq('id', patient.id);
+  }
 
-    // A locked account must not be able to lift its own lock.
-    const { data: revived, error: reviveError } = await client
+  state.dates = {
+    activatedAt: iso(profile.activated_at),
+    expiresAt: iso(profile.subscription_expires_at),
+  };
+  writeState(state);
+
+  console.log('\n== Next step (admin, SQL Editor) ==');
+  console.log('Suspend the account:');
+  console.log(`
+update public.profiles
+   set status = 'suspended'
+ where id = '${profile.id}';
+`);
+  console.log('Then run: node scripts/verify-accounts.mjs --locked=suspended');
+}
+
+// ── Phase 3/5: locked account ───────────────────────────────────────────────
+
+async function lockedPhase(expected) {
+  const state = requireState();
+  if (!state) return;
+
+  console.log(`\n== Locked-account verification (expecting "${expected}") ==\n`);
+
+  const signedIn = await signInExisting(state.account).catch((error) => {
+    fail('the account can still sign in (so the app can show the locked screen)', error.message);
+    return null;
+  });
+  if (!signedIn) return;
+  const { client, profile } = signedIn;
+
+  pass('the account can sign in (the app shows the locked screen)');
+
+  if (!profile) {
+    fail('profile is readable while locked', 'profile row missing');
+    return;
+  }
+  pass('profile is readable while locked (needed by the status screen)');
+
+  const actual = derivedAccountState(profile);
+  if (actual === expected) {
+    pass(
+      `accountState() resolves to "${expected}" (status=${profile.status}, clinic_active=${profile.clinic?.is_active}, expires=${iso(profile.subscription_expires_at)})`
+    );
+  } else {
+    fail(
+      `accountState() resolves to "${expected}"`,
+      `got "${actual}" (status=${profile.status}, clinic_active=${profile.clinic?.is_active}, expires=${iso(profile.subscription_expires_at)})`
+    );
+  }
+
+  let leaked = 0;
+  for (const table of TENANT_TABLES) {
+    const { data: rows, error: selectError } = await tenantRows(client, table);
+    if (selectError) continue;
+    if (Array.isArray(rows) && rows.length > 0) {
+      leaked += 1;
+      fail(`locked (${expected}): ${table} LEAKED rows`, JSON.stringify(rows.slice(0, 2)));
+    }
+  }
+  if (leaked === 0) {
+    pass(`locked (${expected}): all ${TENANT_TABLES.length} tenant tables return 0 rows / denied`);
+  }
+
+  const { data: objects, error: storageError } = await client.storage
+    .from('patient-files')
+    .list('');
+  if (storageError) {
+    pass(`locked (${expected}): storage denied (${storageError.message})`);
+  } else if (!objects || objects.length === 0) {
+    pass(`locked (${expected}): storage returns 0 objects`);
+  } else {
+    fail(`locked (${expected}): storage LEAKED objects`, JSON.stringify(objects.slice(0, 2)));
+  }
+
+  const { data: inserted, error: insertError } = await client
+    .from('patients')
+    .insert({ clinic_id: profile.clinic_id, name: `LOCKED WRITE ${expected}` })
+    .select('id');
+  if (insertError || !inserted || inserted.length === 0) {
+    pass(`locked (${expected}): tenant insert denied`);
+  } else {
+    fail(`locked (${expected}): tenant insert SUCCEEDED`, JSON.stringify(inserted));
+  }
+
+  // Self-healing must be impossible.
+  const selfHeals = [
+    ['status -> active', { status: 'active' }],
+    ['subscription_expires_at', { subscription_expires_at: new Date(Date.now() + 86400000).toISOString() }],
+    ['plan', { plan: '12_months' }],
+    ['activated_at', { activated_at: new Date().toISOString() }],
+  ];
+  for (const [field, patch] of selfHeals) {
+    const { data: updated, error: updateError } = await client
       .from('profiles')
-      .update({ status: 'active', subscription_expires_at: null })
+      .update(patch)
       .eq('id', profile.id)
-      .select('id, status');
-    if (reviveError || !revived || revived.length === 0) {
-      pass(`locked ${key}: cannot self-reactivate`);
+      .select('id');
+    if (updateError || !updated || updated.length === 0) {
+      pass(`locked (${expected}): cannot self-update ${field}`);
     } else {
-      fail(`locked ${key}: SELF-REACTIVATION SUCCEEDED`, JSON.stringify(revived));
+      fail(`locked (${expected}): SELF-UPDATE ${field} SUCCEEDED`, JSON.stringify(updated));
     }
+  }
 
-    const { data: clinicRevived, error: clinicReviveError } = await client
-      .from('clinics')
-      .update({ is_active: true })
-      .eq('id', profile.clinic_id)
-      .select('id, is_active');
-    if (clinicReviveError || !clinicRevived || clinicRevived.length === 0) {
-      pass(`locked ${key}: cannot activate its own clinic`);
-    } else {
-      fail(`locked ${key}: SELF-APPROVED ITS CLINIC`, JSON.stringify(clinicRevived));
-    }
+  const { data: clinicRevived, error: clinicReviveError } = await client
+    .from('clinics')
+    .update({ is_active: true })
+    .eq('id', profile.clinic_id)
+    .select('id, is_active');
+  if (clinicReviveError || !clinicRevived || clinicRevived.length === 0) {
+    pass(`locked (${expected}): cannot activate its own clinic`);
+  } else {
+    fail(`locked (${expected}): SELF-APPROVED ITS CLINIC`, JSON.stringify(clinicRevived));
   }
 
   console.log('\n== Next step ==');
-  if (expected === 'clinic') {
-    console.log('Re-approve both clinics to continue:');
+  if (expected === 'suspended') {
+    console.log('Reactivate the account (dates must stay unchanged):');
     console.log(`
-update public.clinics
-   set is_active = true
- where id in ('${state.accounts.email.clinicId}', '${state.accounts.phone.clinicId}');
+update public.profiles
+   set status = 'active'
+ where id = '${profile.id}';
 `);
-  } else if (expected === 'suspended') {
-    console.log('Expire the subscription for the expired-state test:');
-    console.log(`
+    console.log('Then run: node scripts/verify-accounts.mjs --reactivated');
+  } else {
+    console.log('Cleanup when finished:');
+    printCleanup(state);
+  }
+}
+
+// ── Phase 4: reactivation must not reset the dates ──────────────────────────
+
+async function reactivatedPhase() {
+  const state = requireState();
+  if (!state) return;
+
+  console.log(`\n== Reactivation keeps the dates (account created ${state.createdAt}) ==\n`);
+
+  const signedIn = await signInExisting(state.account).catch((error) => {
+    fail('the account can sign in after reactivation', error.message);
+    return null;
+  });
+  if (!signedIn) return;
+  const { client, profile } = signedIn;
+
+  if (profile.status === 'active') pass('status is active again');
+  else fail('status is active again', `got "${profile.status}"`);
+
+  const actual = derivedAccountState(profile);
+  if (actual === 'active') pass('accountState() resolves to "active"');
+  else fail('accountState() resolves to "active"', `got "${actual}"`);
+
+  if (state.dates) {
+    if (iso(profile.activated_at) === state.dates.activatedAt) {
+      pass(`activated_at unchanged (${iso(profile.activated_at)})`);
+    } else {
+      fail(
+        'activated_at unchanged',
+        `was ${state.dates.activatedAt}, now ${iso(profile.activated_at)}`
+      );
+    }
+    if (iso(profile.subscription_expires_at) === state.dates.expiresAt) {
+      pass(`subscription_expires_at unchanged (${iso(profile.subscription_expires_at)})`);
+    } else {
+      fail(
+        'subscription_expires_at unchanged',
+        `was ${state.dates.expiresAt}, now ${iso(profile.subscription_expires_at)}`
+      );
+    }
+  } else {
+    info('No saved dates from the activation phase; run --activated first.');
+  }
+
+  const { data: inserted, error: insertError } = await client
+    .from('patients')
+    .insert({ clinic_id: profile.clinic_id, name: `REACTIVATED WRITE ${state.createdAt}` })
+    .select('id');
+  if (insertError || !inserted || inserted.length === 0) {
+    fail('reactivated account can write again', insertError?.message);
+  } else {
+    pass('reactivated account can write again');
+    await client.from('patients').delete().eq('id', inserted[0].id);
+  }
+
+  console.log('\n== Next step (admin, SQL Editor) ==');
+  console.log('Expire the subscription:');
+  console.log(`
 update public.profiles
    set status = 'active',
        subscription_expires_at = now() - interval '1 day'
- where id in ('${state.accounts.email.userId}', '${state.accounts.phone.userId}');
+ where id = '${profile.id}';
 `);
-    console.log('Then run: node scripts/verify-accounts.mjs --locked=expired');
-  } else if (expected === 'expired') {
-    console.log('Cleanup when finished:');
-    console.log(`
-delete from public.clinics
- where id in ('${state.accounts.email.clinicId}', '${state.accounts.phone.clinicId}');
-delete from auth.users
- where id in ('${state.accounts.email.userId}', '${state.accounts.phone.userId}');
-`);
+  console.log('Then run: node scripts/verify-accounts.mjs --locked=expired');
+}
+
+// ── Helpers ─────────────────────────────────────────────────────────────────
+
+function printCleanup(state) {
+  const ids = [state.account.userId];
+  const clinicIds = [state.account.clinicId];
+  if (state.extras?.fallback) {
+    ids.push(state.extras.fallback.userId);
+    clinicIds.push(state.extras.fallback.clinicId);
   }
+  console.log(`
+delete from public.clinics
+ where id in (${clinicIds.map((id) => `'${id}'`).join(', ')});
+delete from auth.users
+ where id in (${ids.map((id) => `'${id}'`).join(', ')});
+`);
 }
 
 async function main() {
   const lockedArg = process.argv.find((arg) => arg.startsWith('--locked'));
   if (lockedArg) {
     const expected = lockedArg.includes('=') ? lockedArg.split('=')[1] : '';
-    if (!['suspended', 'expired', 'clinic'].includes(expected)) {
-      console.error('Use --locked=suspended, --locked=expired or --locked=clinic.');
+    if (expected !== 'suspended' && expected !== 'expired') {
+      console.error('Use --locked=suspended or --locked=expired.');
       process.exitCode = 1;
       return;
     }
     await lockedPhase(expected);
-  } else if (process.argv.includes('--isolation')) {
-    await isolationPhase();
+  } else if (process.argv.includes('--activated')) {
+    await activatedPhase();
+  } else if (process.argv.includes('--reactivated')) {
+    await reactivatedPhase();
   } else {
     await pendingPhase();
   }

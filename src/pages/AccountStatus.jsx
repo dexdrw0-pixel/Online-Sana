@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import AuthLayout from '../components/auth/AuthLayout';
 import { useAuth } from '../context/AuthContext';
 import { SUPPORT_CONTACT } from '../lib/accountConfig';
+import { planLabelKey } from '../lib/plans';
 
 const COPY = {
   pending: {
@@ -30,7 +31,7 @@ const COPY = {
 export default function AccountStatus() {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const { accountStatus, refreshAccount, logout } = useAuth();
+  const { accountStatus, profile, refreshAccount, logout } = useAuth();
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -86,6 +87,19 @@ export default function AccountStatus() {
         <p className="mt-2 text-sm text-gray-500 dark:text-gray-400 leading-relaxed">
           {t(copy.body)}
         </p>
+
+        {variant === 'pending' && profile?.requested_plan && (
+          <div className="mt-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-[#0F1420] px-4 py-3">
+            <p className="text-sm font-medium text-gray-700 dark:text-gray-200">
+              {t('auth.requestedPlan', {
+                plan: t(planLabelKey(profile.requested_plan)),
+              })}
+            </p>
+            <p className="mt-1 text-xs text-gray-500 dark:text-gray-400 leading-relaxed">
+              {t('auth.subscriptionStartsOnActivation')}
+            </p>
+          </div>
+        )}
 
         <p className="mt-4 text-sm text-gray-500 dark:text-gray-400">
           {t('auth.contact', { contact: SUPPORT_CONTACT })}

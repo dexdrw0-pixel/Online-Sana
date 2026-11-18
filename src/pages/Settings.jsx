@@ -10,17 +10,26 @@ import {
 import TimePicker from '../components/TimePicker';
 import { apiFetch } from '../lib/apiClient';
 import { isSubscriptionCurrent } from '../lib/account';
+import { planLabelKey } from '../lib/plans';
 import toast from 'react-hot-toast';
 
 const desktop = (typeof window !== 'undefined' && window.sanaDesktop) || null;
 
 export default function Settings() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { clinicId, profile } = useAuth();
   const reduced = useReducedMotion();
   const [activeTab, setActiveTab] = useState('general');
   const [loading, setLoading] = useState(true);
   const subscriptionActive = isSubscriptionCurrent(profile);
+  const planId = profile?.plan || profile?.requested_plan || null;
+  const expiryDate = profile?.subscription_expires_at
+    ? new Date(profile.subscription_expires_at)
+    : null;
+  const expiryLabel =
+    expiryDate && !Number.isNaN(expiryDate.getTime())
+      ? new Intl.DateTimeFormat(i18n.language || undefined, { dateStyle: 'medium' }).format(expiryDate)
+      : null;
 
   const mode = desktop?.config?.mode || 'single';
   const TABS = [
@@ -203,18 +212,33 @@ export default function Settings() {
                   <div className="w-8 h-8 rounded-lg bg-[#4CD964]/10 dark:bg-[#6BD879]/20 flex items-center justify-center shrink-0">
                     <CreditCard className="w-4 h-4 text-[#16a34a] dark:text-[#6BD879]" />
                   </div>
-                  <h3 className="text-sm font-semibold text-gray-600 dark:text-gray-400 uppercase tracking-wide">Subscription</h3>
+                  <h3 className="text-sm font-semibold text-gray-600 dark:text-gray-400 uppercase tracking-wide">{t('settings.subscription')}</h3>
                 </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-sm text-gray-500 dark:text-gray-400">Subscription</span>
-                  {subscriptionActive && (
-                    <span className="flex items-center gap-1.5 text-xs font-semibold text-[#16a34a] dark:text-[#6BD879]">
-                      <span className="inline-block w-1.5 h-1.5 rounded-full bg-[#4CD964]" />
-                      Active
-                    </span>
+                <div className="space-y-2.5">
+                  {planId && (
+                    <div className="flex items-center justify-between text-sm">
+                      <span className="text-gray-500 dark:text-gray-400">{t('settings.plan')}</span>
+                      <span className="font-medium text-gray-700 dark:text-gray-200">{t(planLabelKey(planId))}</span>
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between text-sm">
+                    <span className="text-gray-500 dark:text-gray-400">{t('settings.status')}</span>
+                    {subscriptionActive ? (
+                      <span className="flex items-center gap-1.5 text-xs font-semibold text-[#16a34a] dark:text-[#6BD879]">
+                        <span className="inline-block w-1.5 h-1.5 rounded-full bg-[#4CD964]" />
+                        {t('settings.active')}
+                      </span>
+                    ) : (
+                      <span className="text-xs font-semibold text-red-500 dark:text-red-400">{t('settings.inactive')}</span>
+                    )}
+                  </div>
+                  {expiryLabel && (
+                    <div className="flex items-center justify-between text-sm">
+                      <span className="text-gray-500 dark:text-gray-400">{t('settings.activeUntil')}</span>
+                      <span className="font-medium text-gray-700 dark:text-gray-200">{expiryLabel}</span>
+                    </div>
                   )}
                 </div>
-                {/* Exact expiry is intentionally not shown in the UI. */}
               </div>
 
               {/* Clinic Information card */}

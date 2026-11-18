@@ -3,13 +3,14 @@ import { Link, useNavigate } from 'react-router-dom';
 import { UserPlus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import AuthLayout from '../components/auth/AuthLayout';
-import MethodToggle from '../components/auth/MethodToggle';
+import PlanSelector from '../components/auth/PlanSelector';
 import { useAuth } from '../context/AuthContext';
 import {
   signUpAccount,
   normalizeAlgerianPhone,
   authErrorTranslationKey,
 } from '../lib/account';
+import { DEFAULT_PLAN } from '../lib/plans';
 
 const inputClass =
   'w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-[#0F1420] text-gray-800 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500 outline-none transition-all duration-200 focus:border-[#4CD964] focus:ring-2 focus:ring-[#4CD964]/20';
@@ -24,12 +25,12 @@ export default function Signup() {
   const navigate = useNavigate();
   const { refreshAccount } = useAuth();
 
-  const [method, setMethod] = useState('email');
   const [fullName, setFullName] = useState('');
   const [clinicName, setClinicName] = useState('');
-  const [identifier, setIdentifier] = useState('');
+  const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [plan, setPlan] = useState(DEFAULT_PLAN);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -37,11 +38,11 @@ export default function Signup() {
     e.preventDefault();
     setError('');
 
-    if (!fullName.trim() || !clinicName.trim() || !identifier.trim()) {
+    if (!fullName.trim() || !clinicName.trim() || !phone.trim()) {
       setError(t('auth.signupFieldsRequired'));
       return;
     }
-    if (method === 'phone' && !normalizeAlgerianPhone(identifier)) {
+    if (!normalizeAlgerianPhone(phone)) {
       setError(t('auth.invalidPhone'));
       return;
     }
@@ -57,12 +58,11 @@ export default function Signup() {
     setSubmitting(true);
     try {
       const result = await signUpAccount({
-        method,
         fullName,
         clinicName,
-        email: identifier,
-        phone: identifier,
+        phone,
         password,
+        requestedPlan: plan,
       });
 
       // With "Confirm email" disabled, Supabase returns a session immediately.
@@ -78,7 +78,7 @@ export default function Signup() {
       else if (status === 'expired') navigate('/expired', { replace: true });
       else navigate('/pending', { replace: true });
     } catch (err) {
-      const key = authErrorTranslationKey(err?.message, { method });
+      const key = authErrorTranslationKey(err?.message);
       setError(key ? t(key) : err?.message || t('auth.genericError'));
     } finally {
       setSubmitting(false);
@@ -111,10 +111,6 @@ export default function Signup() {
         </div>
       </div>
 
-      <div className="mt-5">
-        <MethodToggle value={method} onChange={setMethod} disabled={submitting} />
-      </div>
-
       <form onSubmit={handleSubmit} className="space-y-4 mt-5">
         <div>
           <label htmlFor="signup-name" className={labelClass}>{t('auth.fullName')}</label>
@@ -145,19 +141,27 @@ export default function Signup() {
         </div>
 
         <div>
-          <label htmlFor="signup-identifier" className={labelClass}>
-            {method === 'phone' ? t('auth.phone') : t('auth.email')}
-          </label>
+          <label htmlFor="signup-phone" className={labelClass}>{t('auth.phone')}</label>
           <input
-            id="signup-identifier"
-            type={method === 'phone' ? 'tel' : 'email'}
-            value={identifier}
-            onChange={(e) => setIdentifier(e.target.value)}
-            placeholder={method === 'phone' ? t('auth.phonePlaceholder') : t('auth.emailPlaceholder')}
-            autoComplete={method === 'phone' ? 'tel' : 'email'}
+            id="signup-phone"
+            type="tel"
+            inputMode="tel"
+            value={phone}
+            onChange={(e) => setPhone(e.target.value)}
+            placeholder={t('auth.phonePlaceholder')}
+            autoComplete="tel"
+            dir="ltr"
             className={inputClass}
             required
           />
+          <p className="mt-1.5 text-[11px] text-gray-400 dark:text-gray-500">
+            {t('auth.phoneOnlyHint')}
+          </p>
+        </div>
+
+        <div>
+          <span className={labelClass}>{t('auth.plan')}</span>
+          <PlanSelector value={plan} onChange={setPlan} disabled={submitting} />
         </div>
 
         <div>

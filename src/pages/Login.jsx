@@ -1,15 +1,11 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { LogIn, MailQuestion } from 'lucide-react';
+import { LogIn, KeyRound } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import AuthLayout from '../components/auth/AuthLayout';
-import MethodToggle from '../components/auth/MethodToggle';
 import { useAuth } from '../context/AuthContext';
-import {
-  signInAccount,
-  requestPasswordReset,
-  authErrorTranslationKey,
-} from '../lib/account';
+import { signInAccount, authErrorTranslationKey } from '../lib/account';
+import { SUPPORT_CONTACT } from '../lib/accountConfig';
 
 const inputClass =
   'w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-[#0F1420] text-gray-800 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500 outline-none transition-all duration-200 focus:border-[#4CD964] focus:ring-2 focus:ring-[#4CD964]/20';
@@ -24,14 +20,11 @@ export default function Login() {
   const navigate = useNavigate();
   const { refreshAccount } = useAuth();
 
-  const [method, setMethod] = useState('email');
-  const [identifier, setIdentifier] = useState('');
+  const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [view, setView] = useState('login'); // login | reset
-  const [resetEmail, setResetEmail] = useState('');
-  const [resetSent, setResetSent] = useState(false);
 
   const goForStatus = (status) => {
     if (status === 'active') navigate('/calendar', { replace: true });
@@ -45,40 +38,16 @@ export default function Login() {
     e.preventDefault();
     setError('');
 
-    if (!identifier.trim() || !password) {
+    if (!phone.trim() || !password) {
       setError(t('auth.credentialsRequired'));
       return;
     }
 
     setSubmitting(true);
     try {
-      await signInAccount({
-        method,
-        email: identifier,
-        phone: identifier,
-        password,
-      });
+      await signInAccount({ phone, password });
       const status = await refreshAccount();
       goForStatus(status);
-    } catch (err) {
-      const key = authErrorTranslationKey(err?.message, { method });
-      setError(key ? t(key) : err?.message || t('auth.genericError'));
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleReset = async (e) => {
-    e.preventDefault();
-    setError('');
-    if (!resetEmail.trim()) {
-      setError(t('auth.emailRequired'));
-      return;
-    }
-    setSubmitting(true);
-    try {
-      await requestPasswordReset(resetEmail);
-      setResetSent(true);
     } catch (err) {
       const key = authErrorTranslationKey(err?.message);
       setError(key ? t(key) : err?.message || t('auth.genericError'));
@@ -93,7 +62,7 @@ export default function Login() {
         footer={
           <button
             type="button"
-            onClick={() => { setView('login'); setResetSent(false); setError(''); }}
+            onClick={() => { setView('login'); setError(''); }}
             className="text-sm text-[#4CD964] dark:text-[#6BD879] font-medium hover:underline cursor-pointer"
           >
             {t('auth.backToSignIn')}
@@ -102,7 +71,7 @@ export default function Login() {
       >
         <div className="flex items-center gap-3 mb-2">
           <div className="w-10 h-10 rounded-xl bg-[#4CD964]/10 dark:bg-[#6BD879]/20 flex items-center justify-center shrink-0">
-            <MailQuestion className="w-5 h-5 text-[#16a34a] dark:text-[#6BD879]" />
+            <KeyRound className="w-5 h-5 text-[#16a34a] dark:text-[#6BD879]" />
           </div>
           <div>
             <h1 className="text-xl font-bold tracking-tight text-[#1C1C1E] dark:text-gray-100">
@@ -112,43 +81,9 @@ export default function Login() {
           </div>
         </div>
 
-        {method === 'phone' ? (
-          <p className="mt-6 text-sm text-gray-600 dark:text-gray-300 bg-gray-50 dark:bg-[#0F1420] border border-gray-200 dark:border-gray-700 rounded-xl px-4 py-3">
-            {t('auth.phoneReset')}
-          </p>
-        ) : resetSent ? (
-          <p className="mt-6 text-sm text-[#16a34a] dark:text-[#6BD879] bg-[#4CD964]/10 dark:bg-[#6BD879]/10 border border-[#4CD964]/30 rounded-xl px-4 py-3">
-            {t('auth.resetSent')}
-          </p>
-        ) : (
-          <form onSubmit={handleReset} className="space-y-5 mt-6">
-            <div>
-              <label htmlFor="reset-email" className={labelClass}>{t('auth.email')}</label>
-              <input
-                id="reset-email"
-                type="email"
-                value={resetEmail}
-                onChange={(e) => setResetEmail(e.target.value)}
-                placeholder={t('auth.emailPlaceholder')}
-                autoComplete="email"
-                className={inputClass}
-                required
-              />
-            </div>
-            {error && <p className={errorClass}>{error}</p>}
-            <button
-              type="submit"
-              disabled={submitting}
-              className="w-full py-3.5 rounded-full text-sm font-semibold tracking-wider uppercase cursor-pointer disabled:opacity-60 text-white"
-              style={{
-                background: 'linear-gradient(123deg, #4CD964, #1C1C1E)',
-                boxShadow: '0 0 0 1px rgba(15,139,139,0.3), 0 4px 20px rgba(15,139,139,0.2)',
-              }}
-            >
-              {submitting ? t('auth.sending') : t('auth.sendReset')}
-            </button>
-          </form>
-        )}
+        <p className="mt-6 text-sm text-gray-600 dark:text-gray-300 bg-gray-50 dark:bg-[#0F1420] border border-gray-200 dark:border-gray-700 rounded-xl px-4 py-3 leading-relaxed">
+          {t('auth.resetContactSupport', { contact: SUPPORT_CONTACT })}
+        </p>
       </AuthLayout>
     );
   }
@@ -179,22 +114,18 @@ export default function Login() {
         </div>
       </div>
 
-      <div className="mt-5">
-        <MethodToggle value={method} onChange={setMethod} disabled={submitting} />
-      </div>
-
       <form onSubmit={handleSubmit} className="space-y-5 mt-5">
         <div>
-          <label htmlFor="login-identifier" className={labelClass}>
-            {method === 'phone' ? t('auth.phone') : t('auth.email')}
-          </label>
+          <label htmlFor="login-phone" className={labelClass}>{t('auth.phone')}</label>
           <input
-            id="login-identifier"
-            type={method === 'phone' ? 'tel' : 'email'}
-            value={identifier}
-            onChange={(e) => setIdentifier(e.target.value)}
-            placeholder={method === 'phone' ? t('auth.phonePlaceholder') : t('auth.emailPlaceholder')}
-            autoComplete={method === 'phone' ? 'tel' : 'email'}
+            id="login-phone"
+            type="tel"
+            inputMode="tel"
+            value={phone}
+            onChange={(e) => setPhone(e.target.value)}
+            placeholder={t('auth.phonePlaceholder')}
+            autoComplete="tel"
+            dir="ltr"
             className={inputClass}
             required
           />
@@ -234,7 +165,6 @@ export default function Login() {
           onClick={() => {
             setView('reset');
             setError('');
-            setResetEmail(method === 'email' ? identifier : '');
           }}
           className="w-full text-center text-sm text-gray-500 dark:text-gray-400 hover:text-[#4CD964] dark:hover:text-[#6BD879] cursor-pointer"
         >

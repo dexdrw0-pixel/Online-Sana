@@ -6,7 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { fetchDoctors } from '../data/doctorsData';
 import { fetchServices } from '../data/servicesData';
-import { Toaster } from 'react-hot-toast';
+import { Toaster, toast } from 'react-hot-toast';
 import TopBar from './TopBar';
 import ConnectionBanner from './ConnectionBanner';
 import { pageTransition, spring, useReducedMotion } from '../lib/motion';
@@ -40,7 +40,7 @@ const ICON_PROPS = { size: 20, strokeWidth: 1.75, className: 'shrink-0' };
 
 export default function Layout({ children }) {
   const { t, i18n } = useTranslation();
-  const { logout, clinic, clinicId } = useAuth();
+  const { logout, clinic, clinicId, profile } = useAuth();
   const { isDark, toggle: toggleTheme } = useTheme();
   const navigate = useNavigate();
   const location = useLocation();
@@ -56,6 +56,25 @@ export default function Layout({ children }) {
     });
   };
   const reduced = useReducedMotion();
+
+  // Warn once per session when the subscription is about to end. Reuses the
+  // existing react-hot-toast setup; no new UI pattern.
+  useEffect(() => {
+    if (!profile?.subscription_expires_at) return;
+    const msLeft = new Date(profile.subscription_expires_at).getTime() - Date.now();
+    if (!Number.isFinite(msLeft) || msLeft <= 0) return;
+    const daysLeft = Math.ceil(msLeft / 86400000);
+    if (daysLeft > 7) return;
+
+    const key = `sana-expiry-warned-${profile.subscription_expires_at}`;
+    try {
+      if (sessionStorage.getItem(key)) return;
+      sessionStorage.setItem(key, '1');
+    } catch {
+      // Storage can be unavailable; the toast is only a reminder.
+    }
+    toast(t('auth.expiryWarning', { days: daysLeft }), { duration: 6000 });
+  }, [profile?.subscription_expires_at, t]);
 
   const [langOpen, setLangOpen] = useState(false);
   const langRef = useRef(null);

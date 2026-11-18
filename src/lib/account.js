@@ -1,17 +1,22 @@
 // Account helpers for the Supabase build.
 //
-// Access is account-based: email+password or phone+password. Phone accounts
-// are mapped to a synthetic email under PHONE_EMAIL_DOMAIN because Supabase
-// Auth always stores an email; the user only ever types a phone number.
+// Accounts are phone + password only. The number is mapped to a synthetic email
+// under PHONE_EMAIL_DOMAIN because Supabase Auth always stores an email; the
+// user never sees or types an email.
 //
 // Nothing here trusts the client for authorisation. The database trigger and
-// RLS policies decide whether an account is active.
+// RLS policies decide whether an account is active, which plan it bought and
+// when the subscription ends.
 
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 import { PHONE_EMAIL_DOMAIN } from './accountConfig';
+import { DEFAULT_PLAN, PLAN_IDS } from './plans';
+import { normalizeAlgerianPhone } from './phone';
+
+export { normalizeAlgerianPhone };
 
 export const PROFILE_COLUMNS =
-  'id, clinic_id, role, full_name, email, phone, status, activated_at, subscription_expires_at, created_at, clinic:clinics(is_active)';
+  'id, clinic_id, role, full_name, email, phone, status, requested_plan, plan, activated_at, subscription_expires_at, created_at, clinic:clinics(is_active)';
 
 function requireClient() {
   if (!isSupabaseConfigured || !supabase) {
@@ -23,38 +28,23 @@ function requireClient() {
 }
 
 // Accepts 05/06/07XXXXXXXX, +213XXXXXXXXX, 00213XXXXXXXXX, 213XXXXXXXXX and
-// the bare 9-digit mobile form. Returns 213XXXXXXXXX or null.
-export function normalizeAlgerianPhone(input) {
-  const digits = String(input || '').replace(/\D/g, '');
-  if (!digits) return null;
-
-  if (digits.length === 14 && digits.startsWith('00213')) return digits.slice(2);
-  if (digits.length === 12 && digits.startsWith('213')) return digits;
-  if (digits.length === 10 && digits.startsWith('0') && /^0[567]/.test(digits)) {
-    return `213${digits.slice(1)}`;
-  }
-  if (digits.length === 9 && /^[567]/.test(digits)) return `213${digits}`;
-  return null;
-}
+// the bare 9-digit mobile form. The implementation lives in ./phone.js so it
+// can also be imported by the verification script.
 
 export function phoneAccountEmail(normalizedPhone) {
   return `${normalizedPhone}@${PHONE_EMAIL_DOMAIN}`;
 }
 
-// Single source of truth for which screen a signed-in account sees.
-//
-// Approval lives on the clinic (clinics.is_active). 'pending' and 'active' on
-// the profile no longer grant or deny anything; only 'suspended' does. The
-// status check below is a fallback for when the clinic row cannot be read at
-// all (e.g. 004_clinic_activation.sql not applied yet).
+// Single source of truth for which screen a signed-in account sees. Matches
+// public.is_account_active() in the database:
+//   clinic active + status = 'active' + subscription not expired.
+// 'suspended' is the per-member block; 'pending' is either an unapproved clinic
+// or a profile the trigger has not promoted yet.
 export function accountState(profile) {
   if (!profile) return 'pending';
   if (profile.status === 'suspended') return 'suspended';
-  if (profile.clinic) {
-    if (profile.clinic.is_active === false) return 'pending';
-  } else if (profile.status !== 'active') {
-    return 'pending';
-  }
+  if (profile.clinic && profile.clinic.is_active === false) return 'pending';
+  if (profile.status !== 'active') return 'pending';
   if (
     profile.subscription_expires_at &&
     new Date(profile.subscription_expires_at).getTime() <= Date.now()
@@ -66,7 +56,7 @@ export function accountState(profile) {
 
 export function isSubscriptionCurrent(profile) {
   if (!profile) return false;
-  if (profile.status === 'suspended') return false;
+  if (profile.status !== 'active') return false;
   if (profile.clinic && profile.clinic.is_active === false) return false;
   if (!profile.subscription_expires_at) return true;
   return new Date(profile.subscription_expires_at).getTime() > Date.now();
@@ -104,91 +94,71 @@ export async function fetchProfileWithRetry(userId, attempts = 3) {
   return null;
 }
 
-export async function signUpAccount({ method, fullName, clinicName, email, phone, password }) {
+export async function signUpAccount({
+  fullName,
+  clinicName,
+  phone,
+  password,
+  requestedPlan,
+}) {
   const client = requireClient();
 
-  let authEmail = '';
-  let normalizedPhone = null;
-
-  if (method === 'phone') {
-    normalizedPhone = normalizeAlgerianPhone(phone);
-    if (!normalizedPhone) {
-      throw new Error('invalid_phone');
-    }
-    authEmail = phoneAccountEmail(normalizedPhone);
-  } else {
-    authEmail = String(email || '').trim().toLowerCase();
-    if (!authEmail) throw new Error('invalid_email');
+  const normalizedPhone = normalizeAlgerianPhone(phone);
+  if (!normalizedPhone) {
+    throw new Error('invalid_phone');
   }
 
+  const plan = PLAN_IDS.includes(requestedPlan) ? requestedPlan : DEFAULT_PLAN;
+
   const { data, error } = await client.auth.signUp({
-    email: authEmail,
+    email: phoneAccountEmail(normalizedPhone),
     password,
     options: {
       data: {
         full_name: String(fullName || '').trim() || null,
         clinic_name: String(clinicName || '').trim() || null,
         phone: normalizedPhone,
+        requested_plan: plan,
       },
     },
   });
   if (error) throw error;
-  return { ...data, authEmail, phone: normalizedPhone };
+  return { ...data, phone: normalizedPhone, requestedPlan: plan };
 }
 
-export async function signInAccount({ method, email, phone, password }) {
+export async function signInAccount({ phone, password }) {
   const client = requireClient();
 
-  let authEmail = '';
-  if (method === 'phone') {
-    const normalizedPhone = normalizeAlgerianPhone(phone);
-    if (!normalizedPhone) throw new Error('invalid_phone');
-    authEmail = phoneAccountEmail(normalizedPhone);
-  } else {
-    authEmail = String(email || '').trim().toLowerCase();
-    if (!authEmail) throw new Error('invalid_email');
-  }
+  const normalizedPhone = normalizeAlgerianPhone(phone);
+  if (!normalizedPhone) throw new Error('invalid_phone');
 
   const { data, error } = await client.auth.signInWithPassword({
-    email: authEmail,
+    email: phoneAccountEmail(normalizedPhone),
     password,
   });
   if (error) throw error;
   return data;
 }
 
-// Email accounts: Supabase sends the reset link (Site URL in the dashboard is
-// the redirect). Phone accounts have no mailbox, so the caller shows the
-// "contact the administrator" message instead.
-export async function requestPasswordReset(email) {
-  const client = requireClient();
-  const address = String(email || '').trim().toLowerCase();
-  if (!address) throw new Error('invalid_email');
-  const { error } = await client.auth.resetPasswordForEmail(address);
-  if (error) throw error;
-}
-
 // Map common Supabase Auth errors to translation keys so the three languages
 // stay consistent. Returns null for anything unknown (the caller shows the
 // raw message instead of hiding useful information).
-export function authErrorTranslationKey(message, { method } = {}) {
+export function authErrorTranslationKey(message) {
   const msg = String(message || '').toLowerCase();
   if (!msg) return null;
   if (msg.includes('invalid login credentials')) return 'auth.invalidCredentials';
   if (msg.includes('user already registered') || msg.includes('already been registered')) {
-    return method === 'phone' ? 'auth.phoneInUse' : 'auth.emailInUse';
+    return 'auth.phoneInUse';
   }
   if (msg.includes('password should be at least') || msg.includes('password is too short')) {
     return 'auth.passwordMin';
   }
   if (msg.includes('email not confirmed')) return 'auth.emailNotConfirmed';
-  if (msg.includes('invalid format') || msg.includes('unable to validate email')) {
-    return 'auth.invalidEmail';
-  }
+  if (msg.includes('invalid phone')) return 'auth.invalidPhone';
+  if (msg.includes('phone number is required')) return 'auth.invalidPhone';
   if (msg.includes('for security purposes') || msg.includes('rate limit')) {
     return 'auth.rateLimited';
   }
-  if (msg.includes('invalid phone')) return 'auth.invalidPhone';
   return null;
 }
 

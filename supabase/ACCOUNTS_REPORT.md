@@ -15,11 +15,12 @@ database-enforced access control. The old license data is intentionally kept.
 
 | Route | Screen |
 | --- | --- |
-| `/login` | Email or phone + password sign-in |
-| `/signup` | Full name, clinic name, email or phone, password + confirmation |
-| `/pending` | "Account pending activation" + **Check again** + **Log out** || `/suspended` | "Account suspended, contact support" + **Check again** + **Log out** |
+| `/login` | Phone number + password sign-in |
+| `/signup` | Full name, clinic name, phone number, subscription plan, password + confirmation |
+| `/pending` | "Account pending activation" + requested plan + **Check again** + **Log out** |
+| `/suspended` | "Account suspended, contact support" + **Check again** + **Log out** |
 | `/expired` | "Subscription expired, contact support" + **Check again** + **Log out** |
-| `/dashboard`, `/calendar`, … | Existing app, only for `active` accounts |
+| `/dashboard`, `/calendar`, … | Existing app, only for active, unexpired accounts |
 
 `/activate` and `/setup` no longer exist as routes. The landing page "Log in"
 links go to `/login`; "Get started" goes to `/signup`.
@@ -37,8 +38,15 @@ single flip approves the whole clinic and promotes its pending profiles to
 `active`. Individual members can still be suspended, and per-account
 subscription expiry still applies.
 
-`accountState()` reads the embedded `clinic.is_active` from the profile query,
-so **Check again** switches from `/pending` to the dashboard without a restart.
+`005_phone_plans.sql` keeps that switch and also mirrors it: setting
+`profiles.status = 'active'` approves the profile's clinic in the same
+transaction, so activating from the profile table (or the Table Editor) works
+too. `is_account_active()` requires **both** an active clinic and an active,
+unexpired profile.
+
+`accountState()` reads the embedded `clinic.is_active` and `status` from the
+profile query, so **Check again** switches from `/pending` to the dashboard
+without a restart.
 
 ### Account state
 
@@ -53,17 +61,42 @@ so **Check again** switches from `/pending` to the dashboard without a restart.
 - Logout exists in the existing sidebar and profile menu, and clears the
   Supabase session.
 
-### Phone accounts
+### Phone accounts (the only account type)
 
 - Accepted inputs: `05/06/07XXXXXXXX`, `+213XXXXXXXXX`, `00213XXXXXXXXX`,
   `213XXXXXXXXX`, and the bare 9-digit mobile form.
 - Stored/compared as `213XXXXXXXXX`.
 - Supabase Auth still needs an email, so the account uses
   `<normalized_phone>@phone.sana.app` under the hood.
-- The user only sees "phone number".
-- The real phone is stored in `profiles.phone`.
-- Phone password resets are manual: the UI says "Contact admin to reset your
-  password". Email accounts use Supabase's reset email.
+- The user never sees or types an email.
+- All email fields and the email/password reset flow were removed from login,
+  signup and forgot-password.
+- The real phone is stored in `profiles.phone`, with a unique index.
+- Password resets are manual: the UI says "Contact support to reset your
+  password" and shows `SUPPORT_CONTACT`. There is no in-app reset flow.
+- The database trigger also rejects any new auth user whose email is not
+  `<normalized_phone>@phone.sana.app`, so bypassing the UI cannot create an
+  email account.
+
+### Subscription plans
+
+- Signup asks for 1 month, 6 months or 12 months (default: 1 month).
+- Labels and optional price text live in `src/lib/plans.js` only.
+- The choice is sent as `requested_plan` in signup metadata and validated by
+  the auth trigger against the whitelist; anything invalid becomes `1_month`.
+- The client cannot send `status`, `role`, `clinic_id`, `activated_at` or
+  `subscription_expires_at`: the trigger ignores them and always inserts
+  `pending` with NULL dates.
+- On the first transition to `status = 'active'`, a BEFORE UPDATE trigger fills
+  `plan`, `activated_at = now()` and
+  `subscription_expires_at = activated_at + plan interval`.
+- Reactivating an account that was already activated does **not** reset the
+  dates. Values you type in the same UPDATE are kept.
+- The pending screen shows "Requested plan: …" and "Your subscription starts
+  when the administrator activates your account."
+- Settings shows the plan, status and "Active until <date>" in the existing
+  subscription card.
+- A toast warns once per session when 7 days or fewer remain.
 
 ### Removed license UI/logic
 
@@ -90,12 +123,15 @@ so **Check again** switches from `/pending` to the dashboard without a restart.
 | `supabase/migrations/002_accounts.sql` | Profiles, signup trigger, RLS, Storage, admin snippets |
 | `supabase/migrations/003_drop_chat_tables.sql` | Drops the unused `conversations` / `chat_messages` tables |
 | `supabase/migrations/004_clinic_activation.sql` | Moves approval to `clinics.is_active` |
+| `supabase/migrations/005_phone_plans.sql` | Phone-only signup, requested/active plan, database-filled dates |
 | `src/lib/accountConfig.js` | `SUPPORT_CONTACT`, `PHONE_EMAIL_DOMAIN` |
-| `src/lib/account.js` | Phone normalisation, signup/signin/reset, profile/status helpers |
+| `src/lib/phone.js` | Algerian phone normalisation (shared with the verifier) |
+| `src/lib/plans.js` | Plan ids and editable labels/prices |
+| `src/lib/account.js` | Phone signup/signin, profile/status helpers |
 | `src/components/auth/AuthLayout.jsx` | Shared auth shell matching the old activation design |
-| `src/components/auth/MethodToggle.jsx` | Email / phone segmented control |
-| `src/pages/Login.jsx` | Sign-in + forgot-password flow |
-| `src/pages/Signup.jsx` | Account creation |
+| `src/components/auth/PlanSelector.jsx` | 1 / 6 / 12-month selector |
+| `src/pages/Login.jsx` | Phone sign-in + manual-reset message |
+| `src/pages/Signup.jsx` | Account creation with plan |
 | `src/pages/AccountStatus.jsx` | Pending / suspended / expired screens |
 | `scripts/verify-accounts.mjs` | Anon-key-only RLS verification script |
 
@@ -107,12 +143,12 @@ so **Check again** switches from `/pending` to the dashboard without a restart.
 | `src/main.jsx` | Removed license hydration; mounts the app directly |
 | `src/context/AuthContext.jsx` | Account/profile bootstrap and status states |
 | `src/components/RequireValidLicense.jsx` | Routes by account status; filename kept |
-| `src/components/Layout.jsx` | Removed license cache; logout uses Supabase |
+| `src/components/Layout.jsx` | Expiry reminder toast |
 | `src/components/TopBar.jsx` | Removed license cache; logout uses Supabase |
 | `src/pages/Landing.jsx` | `/activate` → `/login` / `/signup` |
-| `src/pages/Settings.jsx` | Subscription badge from profile |
+| `src/pages/Settings.jsx` | Subscription card shows plan, status and expiry |
 | `src/lib/apiClient.js`, `src/lib/supabaseClient.js`, `src/context/StatsContext.jsx` | Comment/wording clean-up only |
-| `src/locales/{en,ar,fr}/translation.json` | New `auth.*` strings |
+| `src/locales/{en,ar,fr}/translation.json` | Phone/plan strings; email login strings removed |
 | `.gitignore` | Ignores the verify script's local credentials file |
 
 ### Deleted
@@ -120,15 +156,17 @@ so **Check again** switches from `/pending` to the dashboard without a restart.
 - `src/pages/Activate.jsx`
 - `src/pages/ClinicSetup.jsx`
 - `src/lib/license.js`
+- `src/components/auth/MethodToggle.jsx` (email/phone switch is gone)
 
 ---
 
-## 3. Database migrations (`002_accounts.sql`, `003_drop_chat_tables.sql`, `004_clinic_activation.sql`)
+## 3. Database migrations (`002_accounts.sql`, `003_drop_chat_tables.sql`, `004_clinic_activation.sql`, `005_phone_plans.sql`)
 
-Run `002` **after** `001_init.sql`, then `003`, then `004`, in the Supabase SQL
-Editor. Do not use `supabase db push`. `003` only drops the unused
+Run `002` **after** `001_init.sql`, then `003`, then `004`, then `005`, in the
+Supabase SQL Editor. Do not use `supabase db push`. `003` only drops the unused
 `conversations` and `chat_messages` tables (and their trigger function); nothing
-in the app uses them. `004` moves approval to `clinics.is_active`.
+in the app uses them. `004` moves approval to `clinics.is_active`. `005` makes
+signup phone-only, adds the plan columns and fills the dates on activation.
 
 ### Schema
 
@@ -142,9 +180,11 @@ in the app uses them. `004` moves approval to `clinics.is_active`.
 | `full_name` | |
 | `email` | Lower-cased; unique when not null |
 | `phone` | `213XXXXXXXXX`; unique when not null |
-| `status` | `pending` / `active` / `suspended`, default `pending`; only `suspended` blocks access |
+| `status` | `pending` / `active` / `suspended`, default `pending`; `active` is required for access, `suspended` blocks one member |
+| `requested_plan` | `1_month` / `6_months` / `12_months`, NOT NULL, default `1_month` (added by `005`) |
+| `plan` | The active plan, NULL until first activation (added by `005`) |
 | `activated_at` | Auto-set on first transition to active |
-| `subscription_expires_at` | Null = no expiry |
+| `subscription_expires_at` | Auto-set to `activated_at + plan interval`; NULL before activation |
 | `created_at` | |
 
 `public.clinics.is_active boolean not null default false` — the approval switch
@@ -161,8 +201,27 @@ Unique indexes: `lower(email)` and `phone`.
 2. the `profiles` row with `role = 'owner'` and `status = 'pending'`,
 3. the `clinic_members` row (keeps `cloudApi.getContext()` working).
 
-The client passes only `full_name`, `clinic_name` and the normalised phone in
-signup metadata. It cannot choose `status`, `role` or `clinic_id`.
+The client passes only `full_name`, `clinic_name`, the normalised phone and
+`requested_plan` in signup metadata. It cannot choose `status`, `role`,
+`clinic_id`, `activated_at` or `subscription_expires_at`; the trigger always
+inserts `pending` with NULL dates. An invalid `requested_plan` becomes
+`1_month`. The trigger also rejects an auth email that is not
+`<normalized_phone>@phone.sana.app`, and rejects an invalid/missing phone.
+
+### Dates on activation
+
+`apply_plan_on_activation` is a BEFORE UPDATE trigger. On the first transition
+to `status = 'active'` (when `activated_at` was NULL) it sets:
+
+```sql
+plan                  = requested_plan        -- unless you supplied a plan
+activated_at          = now()                 -- unless you supplied one
+subscription_expires_at = activated_at + plan_interval(plan)  -- unless supplied
+```
+
+`plan_interval` is `1 month`, `6 months` or `12 months`. Suspending and
+reactivating later does not touch the dates. The whole clock starts on
+activation, never at signup.
 
 ### Two accounts on one clinic (manual, no UI)
 
@@ -201,21 +260,27 @@ Once the owner's clinic has `is_active = true`, the assistant gets access too
 
 ### Access helper
 
-Since `004_clinic_activation.sql`, approval lives on the clinic. `public.is_account_active()` returns true only when:
+`public.is_account_active()` (updated by `005`) returns true only when:
 
 ```sql
 -- caller's clinic (from clinic_members / current_clinic_id())
 clinics.is_active = true
--- and the member is not individually suspended
-and profiles.status <> 'suspended'
+-- and the profile is active
+and profiles.status = 'active'
 -- and the member's subscription is current
 and (profiles.subscription_expires_at is null
      or profiles.subscription_expires_at > now())
 ```
 
-`profiles.status = 'pending'` no longer blocks: the clinic flag is the
-approval. Activating a clinic promotes its pending profiles to `active` and
-stamps `activated_at` automatically.
+Two equivalent admin actions grant access:
+
+- `update clinics set is_active = true` promotes pending profiles to `active`
+  (004 trigger), which then fills the dates (005 trigger);
+- `update profiles set status = 'active'` fills the dates and approves the
+  clinic (005 trigger).
+
+Suspending one member (`status = 'suspended'`) or letting the subscription
+expire blocks that person even while the clinic is active.
 
 ### RLS
 
@@ -250,8 +315,9 @@ tenant even though `clinic_members` is gated.
 - A user can `UPDATE` only their own row.
 - Column grants allow only `full_name`.
 - A `protect_profile_fields` trigger raises an error if `status`, `role`,
-  `clinic_id`, `activated_at`, `subscription_expires_at`, `email`, `phone` or
-  `created_at` changes for a non-admin.
+  `clinic_id`, `requested_plan`, `plan`, `activated_at`,
+  `subscription_expires_at`, `email`, `phone` or `created_at` changes for a
+  non-admin.
 - `postgres` / `supabase_admin` / `service_role` are exempt so the admin
   snippets and Dashboard Table Editor work.
 - No insert/delete policy or grant exists for normal users.
@@ -259,18 +325,19 @@ tenant even though `clinic_members` is gated.
 ### Admin snippets
 
 The complete copy-paste block is at the top of
-`supabase/migrations/004_clinic_activation.sql`:
+`supabase/migrations/005_phone_plans.sql`:
 
-- list clinics waiting for approval
-- approve a clinic (`update clinics set is_active = true`)
-- lock a clinic again
-- give the owner a subscription end date
-- suspend or restore one member
-- extend a subscription
+- list accounts waiting for activation (with phone + requested plan)
+- activate an account (`update profiles set status = 'active'`) — dates fill
+  themselves
+- approve the whole clinic instead
+- renew/extend by 1, 6 or 12 months from the current expiry or from now
+- change a plan
+- suspend / reactivate
+- list accounts expiring in the next 14 days
 
-Per-user snippets for the earlier profile-based flow are still in
-`002_accounts.sql`, but approval is now the clinic flag. There is no admin panel
-in the app by design.
+The earlier clinic snippets are still in `004_clinic_activation.sql`. There is
+no admin panel in the app by design.
 
 ---
 
@@ -278,33 +345,30 @@ in the app by design.
 
 1. **Disable email confirmation**
    `Authentication → Providers → Email → "Confirm email" = OFF`.
-   Without this, signup does not return a session and the account lands on the
-   "email confirmation still enabled" error instead of Pending.
+   Signup still uses Supabase's email+password under the hood (with the
+   synthetic `<phone>@phone.sana.app` address), so if confirmation is ON,
+   signup does not return a session and the account lands on the "confirmation
+   still enabled" error instead of Pending. The Email provider itself stays ON.
 
-2. **Set the Site URL / redirect URLs**
-   `Authentication → URL Configuration`.
-   The reset-password email uses the Site URL (and an allowed redirect URL).
-   Set them to the URL where the dashboard is served.
-
-3. **SMTP (only for email password resets)**
-   `Authentication → Emails / SMTP`.
-   If SMTP is not configured, Supabase's reset email may not be delivered.
-   Phone resets do not use email; they are manual.
-
-4. **Review Auth rate limits**
+2. **Review Auth rate limits**
    `Authentication → Rate Limits`.
    Brute-force protection relies on Supabase Auth, not app code. Review:
-   - email/password sign-in rate limit
+   - password sign-in rate limit
    - sign-up rate limit
    - token refresh rate limit
-   - "Rate limit email sends" if reset emails are enabled
-   Consider enabling CAPTCHA if you expose signup publicly.
+   Consider enabling CAPTCHA if you expose signup publicly. CAPTCHA is **not**
+   implemented in the app, so only enable it together with a client change.
 
-5. **Keep the `patient-files` bucket private**
+3. **Keep the `patient-files` bucket private**
    It is created private by `001_init.sql`. Do not make it public.
 
 No `service_role` key is used anywhere in the app or the verification script.
 Only the publishable/anon key is used.
+
+Site URL and SMTP are no longer needed for password resets: the app has no
+reset flow. Reset a password manually in
+`Authentication → Users` (the user's email is
+`<normalized_phone>@phone.sana.app`).
 
 ---
 
@@ -314,11 +378,13 @@ Only the publishable/anon key is used.
 | --- | --- |
 | A license key unlocked the app | An account is created in `pending`; the admin activates it |
 | `/activate` + `/setup` | `/login`, `/signup`, `/pending`, `/suspended`, `/expired` |
-| Local license cache decided access | Supabase session + `profiles` row decides access |
-| License expiry screen | Subscription-expiry screen driven by `subscription_expires_at` |
+| Email **or** phone login | Phone number only |
+| Local license cache decided access | Supabase session + profile/clinic row decides access |
+| License expiry screen | Subscription screen driven by DB-filled dates |
 | No logout in cloud mode? | Logout in sidebar and profile menu |
 | License key errors | Supabase auth errors mapped to EN/AR/FR messages |
 | Access checked only by the UI | RLS denies all tenant data while pending/suspended/expired |
+| No plan choice | 1 / 6 / 12-month plan chosen at signup, dates filled at activation |
 
 The rest of the dashboard (pages, styling, colours, charts, translations,
 dark/light mode) is unchanged.
@@ -329,22 +395,25 @@ dark/light mode) is unchanged.
 
 ### Passed locally
 
-- `npm.cmd run build` — successful.
-- `npm.cmd run lint` — no errors (only pre-existing warnings; the new
-  `AuthContext` has the same fast-refresh warning as the other contexts).
-- `002_accounts.sql`, `003_drop_chat_tables.sql` and
-  `004_clinic_activation.sql` parsed successfully with `@pgsql/parser`
-  (PostgreSQL 15).
-- All three locale JSON files parse and contain the same 61 `auth.*` keys.
+- `npm run build` — successful.
+- `npm run lint` — no errors (only pre-existing warnings).
+- `002_accounts.sql`, `003_drop_chat_tables.sql`,
+  `004_clinic_activation.sql` and `005_phone_plans.sql` parsed successfully
+  with `@pgsql/parser` (PostgreSQL 15).
+- All three locale JSON files parse, contain the same 60 `auth.*` keys and the
+  same `settings.*` keys, and no longer contain email-login strings.
 - `node --check scripts/verify-accounts.mjs` — syntax OK.
 - No remaining references to `lib/license`, `readLicense`, `clearLicense`,
-  `/activate` or `clinic_setup_complete` in `src/`.
+  `/activate`, `clinic_setup_complete`, `MethodToggle`, `requestPasswordReset`
+  or the email signup path in `src/`.
 
-### Passed against the live project
+### Passed against the live project (before `005`)
+
+These runs are historical: they used `001`–`003` and the old email+phone
+signup. They still prove the tenant isolation and the locked-state lockdown.
 
 Target: `https://ejfzawyhudjxvrazvwqk.supabase.co`, using only the
-publishable/anon key (no `service_role` anywhere). `001_init.sql`,
-`002_accounts.sql` and `003_drop_chat_tables.sql` are applied.
+publishable/anon key (no `service_role` anywhere).
 
 `node scripts/verify-accounts.mjs` — **48 passed, 0 failed** (one email account
 and one phone account created through the real signup endpoint):
@@ -357,58 +426,45 @@ and one phone account created through the real signup endpoint):
   `subscription_expires_at` were all rejected;
 - updating `full_name` still worked.
 
-This was confirmed again after the last signup retry, so the "Confirm email =
-off" setting is in effect.
-
-These runs covered 14 tenant tables. `003_drop_chat_tables.sql` then removed the
-unused `conversations` / `chat_messages` tables, and the script now checks the
-remaining 12.
-
-Those runs used the profile-based approval from `002`. `004` moved approval to
-`clinics.is_active` and the script now asserts the clinic switch and the
-impossibility of self-approving a clinic; the live re-run after `004` is noted
-at the end of this section.
-
-`node scripts/verify-accounts.mjs --isolation` after the admin activation
-`UPDATE` — **9 passed, 0 failed**:
+`--isolation` — **9 passed, 0 failed**:
 
 - both accounts became active;
 - each clinic inserted and read its own patient;
-- clinic B could not read, update or delete clinic A's patient (0 rows / no
-  rows affected);
+- clinic B could not read, update or delete clinic A's patient;
 - clinic B could not read clinic A's profile;
-- clinic A could still read its own patient (proves the denials above are real
-  isolation, not a blanket failure).
+- clinic A could still read its own patient.
 
-`node scripts/verify-accounts.mjs --locked=suspended` — **14 passed, 0 failed**:
+`--locked=suspended` — **14 passed, 0 failed**, and `--locked=expired` —
+**14 passed, 0 failed**: both could still sign in, resolved to the right locked
+state, saw 0 tenant rows and 0 Storage objects, could not write, and could not
+self-reactivate.
 
-- both accounts could still sign in, so the app can show the status screen;
-- both resolved to the `suspended` state;
-- all 14 tenant tables returned 0 rows and Storage returned 0 objects;
-- tenant inserts were denied;
-- self-reactivation (`status='active'`, clearing the expiry) was rejected.
-
-`node scripts/verify-accounts.mjs --locked=expired` after setting
-`subscription_expires_at` in the past — **14 passed, 0 failed**, with the same
-lockdown plus `status='active'` + past expiry correctly mapping to `expired`.
-
-`accountState()` from `src/lib/account.js` was also exercised directly against
-8 fixtures (no profile, pending, suspended, active with null/future expiry,
-active with past/exact-now expiry) — **8/8** mapped to the expected screens.
-
-Not verified automatically: the visual appearance of the pending/suspended/
-expired screens. Their data dependency (own profile being readable while
-locked) is covered above; the screens themselves still deserve one manual look.
+`accountState()` was also exercised against 8 fixtures — **8/8** mapped to the
+expected screens.
 
 Manual end-to-end check (reported after `004`): two separate accounts were
-created end-to-end in the app, and appointments created in the first account
-were not visible in the second. That confirms the clinic isolation in the real
-UI, not just through the script.
+created in the app, and appointments created in the first account were not
+visible in the second.
 
-### How to verify after applying 001 and 002
+### Not yet verified live: `005_phone_plans.sql`
 
-1. Apply `001_init.sql`, `002_accounts.sql`, `003_drop_chat_tables.sql`, then
-   `004_clinic_activation.sql` in the SQL Editor.
+`005` has **not** been applied to the live project at the time of writing, so
+none of these have been exercised against the real database:
+
+1. phone + 6-month signup → pending, NULL dates, no tenant data;
+2. `status = 'active'` → dates filled from the plan;
+3. suspend + reactivate → dates unchanged;
+4. REST self-update of status/plan/dates → rejected;
+5. invalid/duplicate phone → rejected;
+6. expired account → locked out.
+
+The updated script asserts exactly these six items (plus the invalid-plan
+fallback to `1_month`). Run the phases below after applying `005`.
+
+### How to verify after applying `001`–`005`
+
+1. Apply `001_init.sql`, `002_accounts.sql`, `003_drop_chat_tables.sql`,
+   `004_clinic_activation.sql`, then `005_phone_plans.sql` in the SQL Editor.
 2. Turn off "Confirm email" and review rate limits (section 4).
 3. From the repository root:
 
@@ -416,70 +472,62 @@ UI, not just through the script.
    node scripts/verify-accounts.mjs
    ```
 
-   This creates one email test account and one phone test account, then asserts
-   for both:
-   - the profile is `pending` and its clinic exists;
+   Creates one phone account with the 6-month plan and asserts:
+   - the profile is `pending` with `requested_plan = '6_months'`;
+   - `plan`, `activated_at` and `subscription_expires_at` are NULL;
    - the clinic starts with `is_active = false`;
    - every tenant table returns 0 rows or is denied;
    - Storage returns 0 objects or is denied;
    - a tenant insert is denied;
-   - `status`, `role`, `clinic_id`, `activated_at` and
-     `subscription_expires_at` cannot be self-updated;
+   - `status`, `role`, `clinic_id`, `requested_plan`, `plan`, `activated_at`
+     and `subscription_expires_at` cannot be self-updated;
    - the account cannot activate its own clinic;
-   - `full_name` can be updated.
+   - `full_name` can be updated;
+   - invalid phones are rejected by the shared helper and by the database;
+   - a duplicate phone cannot create a second account;
+   - an invalid `requested_plan` falls back to `1_month`.
 
-   It prints the exact `UPDATE` to approve both test clinics, plus cleanup SQL.
+   It prints the activation SQL and cleanup SQL.
 
-4. Run the printed clinic approval, then:
-
-   ```powershell
-   node scripts/verify-accounts.mjs --isolation
-   ```
-
-   This signs both accounts in and asserts:
-   - both clinics are approved and both accounts are active;
-   - each can insert its own patient;
-   - neither can read, update or delete the other clinic's patient;
-   - neither can read the other's profile;
-   - each can still read its own data.
-
-5. Manual suspend/expiry check (SQL Editor):
-
-   ```sql
-   -- suspend
-   update public.profiles set status = 'suspended' where id = '<AUTH_USER_UUID>';
-
-   -- expire
-   update public.profiles
-      set status = 'active', subscription_expires_at = now() - interval '1 day'
-     where id = '<AUTH_USER_UUID>';
-   ```
-
-   Then run the matching automated check:
+4. Run the printed activation, then:
 
    ```powershell
-   node scripts/verify-accounts.mjs --locked=suspended   # expect locked state + 0 rows
-   node scripts/verify-accounts.mjs --locked=expired     # after the expire UPDATE
+   node scripts/verify-accounts.mjs --activated
    ```
 
-   Clinic switch check (the new approval gate):
+   Asserts `status = 'active'`, `plan = requested_plan`,
+   `activated_at` is set, the expiry is exactly 6 calendar months after it, the
+   clinic was approved, and tenant read/write works again.
 
-   ```sql
-   update public.clinics set is_active = false
-    where id in ('<CLINIC_A_UUID>', '<CLINIC_B_UUID>');
-   ```
+5. Run the suspend SQL it prints, then:
 
    ```powershell
-   node scripts/verify-accounts.mjs --locked=clinic      # both go back to pending
+   node scripts/verify-accounts.mjs --locked=suspended
    ```
 
-   Each asserts the account resolves to the locked state, the user can still
-   sign in (so the app can show the status screen), every tenant table returns
-   0 rows, Storage is empty, writes are denied, and the account cannot
-   reactivate itself or its clinic. Press **Check again** in the app to confirm
-   the UI shows the locked screen.
+   Asserts the locked screen state, 0 tenant rows/objects, denied writes and no
+   self-reactivation. Then run the printed reactivate SQL and:
 
-6. Clean up the test accounts with the SQL printed by the script.
+   ```powershell
+   node scripts/verify-accounts.mjs --reactivated
+   ```
+
+   Asserts both dates are byte-for-byte unchanged.
+
+6. Run the printed expire SQL, then:
+
+   ```powershell
+   node scripts/verify-accounts.mjs --locked=expired
+   ```
+
+   Asserts the account resolves to `expired`, sees 0 tenant data and cannot
+   extend itself.
+
+7. Clean up with the SQL printed by the script.
+
+The visual appearance of the pending/suspended/expired screens is not covered
+automatically. Their data dependency (own profile readable while locked) is
+covered; the screens still deserve one manual look.
 
 ---
 
