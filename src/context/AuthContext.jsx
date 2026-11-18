@@ -1,58 +1,119 @@
-import { createContext, useContext, useState, useCallback, useEffect } from 'react';
-import { apiFetch, getToken, setToken, clearToken } from '../lib/apiClient';
+import { createContext, useContext, useState, useCallback, useEffect, useRef } from 'react';
+import { apiFetch, setToken, clearToken } from '../lib/apiClient';
 import { supabase, isSupabaseConfigured } from '../lib/supabaseClient';
 import { invalidateContextCache } from '../lib/cloudApi';
+import { fetchProfile, fetchProfileWithRetry, accountState } from '../lib/account';
 
 const AuthContext = createContext(null);
 
+// Account states:
+//   loading   -> session/profile still being resolved
+//   signedOut -> no Supabase session
+//   pending   -> signed in but awaiting admin approval
+//   suspended -> signed in but suspended
+//   expired   -> active but subscription_expires_at is in the past
+//   active    -> full access (RLS enforces the same rule server-side)
 export function AuthProvider({ children }) {
+  const [profile, setProfile] = useState(null);
+  const [accountStatus, setAccountStatus] = useState('loading');
   const [clinic, setClinic] = useState(null);
   const [clinicId, setClinicId] = useState(null);
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [user, setUser] = useState(null);
   const [initializing, setInitializing] = useState(true);
 
+  const mountedRef = useRef(true);
+  const loadSeq = useRef(0);
+
+  const clearAccount = useCallback(() => {
+    setProfile(null);
+    setAccountStatus('signedOut');
+    setClinic(null);
+    setClinicId(null);
+    setUser(null);
+  }, []);
+
+  // Loads the profile that decides access, then (only when active) the clinic
+  // context. The clinic fetch is a normal /auth/me request, so it is subject to
+  // the same RLS as every other call.
+  const applySession = useCallback(
+    async (session, { retryProfile = false } = {}) => {
+      const seq = ++loadSeq.current;
+
+      if (!session?.user) {
+        clearToken();
+        clearAccount();
+        return 'signedOut';
+      }
+
+      if (session.access_token) setToken(session.access_token);
+      setUser(session.user);
+
+      let nextProfile = null;
+      try {
+        nextProfile = retryProfile
+          ? await fetchProfileWithRetry(session.user.id)
+          : await fetchProfile(session.user.id);
+      } catch {
+        // A transient profile read failure must not pretend the account is
+        // approved. Keep the session and let the user retry from the screen.
+        nextProfile = null;
+      }
+
+      if (!mountedRef.current || seq !== loadSeq.current) return accountState(nextProfile);
+
+      const status = accountState(nextProfile);
+      setProfile(nextProfile);
+      setAccountStatus(status);
+
+      if (status === 'active') {
+        try {
+          const data = await apiFetch('/auth/me', { timeoutMs: 15000 });
+          if (!mountedRef.current || seq !== loadSeq.current) return status;
+          setClinic(data?.clinic || null);
+          setClinicId(data?.clinic?.id || null);
+        } catch {
+          if (!mountedRef.current || seq !== loadSeq.current) return status;
+          // Keep the active state: the guard shows a retry screen rather than
+          // bouncing to login on a transient network failure.
+          setClinic(null);
+          setClinicId(null);
+        }
+      } else {
+        setClinic(null);
+        setClinicId(null);
+      }
+
+      return status;
+    },
+    [clearAccount]
+  );
+
   useEffect(() => {
-    let mounted = true;
+    mountedRef.current = true;
     let subscription = null;
 
     const bootstrap = async () => {
-      let hasSession = false;
-
-      if (isSupabaseConfigured && supabase) {
-        // The real auth state is the Supabase session; sana_token is only a
-        // synchronous presence marker used by route guards.
-        try {
-          const { data } = await supabase.auth.getSession();
-          hasSession = Boolean(data?.session?.user);
-          if (hasSession && data.session.access_token) setToken(data.session.access_token);
-        } catch {
-          // A transient failure is not a logout. If a marker exists, keep it so
-          // the route guard can offer Retry instead of bouncing to /activate.
-          hasSession = Boolean(getToken());
+      if (!isSupabaseConfigured || !supabase) {
+        clearToken();
+        if (mountedRef.current) {
+          setAccountStatus('signedOut');
+          setInitializing(false);
         }
-      } else {
-        hasSession = Boolean(getToken());
-      }
-
-      if (!hasSession) {
-        if (getToken()) clearToken();
-        if (mounted) setInitializing(false);
         return;
       }
 
       try {
-        const data = await apiFetch('/auth/me', { timeoutMs: 15000 });
-        if (!mounted) return;
-        setClinic(data.clinic || null);
-        setClinicId(data.clinic?.id || null);
-        setIsAuthenticated(Boolean(data.clinic));
+        const { data } = await supabase.auth.getSession();
+        await applySession(data?.session);
       } catch {
-        if (!mounted) return;
-        // A timeout/network failure is not a logout. apiClient clears the
-        // marker on a real 401; otherwise keep it so the route guard shows a
-        // reconnect/retry state instead of the activation page.
+        // Network failure during boot: if a local marker exists, treat it as
+        // "signed out but retryable" rather than crashing.
+        if (mountedRef.current) {
+          clearToken();
+          setAccountStatus('signedOut');
+        }
       } finally {
-        if (mounted) setInitializing(false);
+        if (mountedRef.current) setInitializing(false);
       }
     };
 
@@ -60,56 +121,68 @@ export function AuthProvider({ children }) {
 
     if (isSupabaseConfigured && supabase) {
       const { data } = supabase.auth.onAuthStateChange((event, session) => {
-        if (session?.access_token) {
-          setToken(session.access_token);
-        } else if (event === 'SIGNED_OUT') {
+        if (event === 'SIGNED_OUT') {
           clearToken();
           invalidateContextCache();
-          if (mounted) {
-            setClinic(null);
-            setClinicId(null);
-            setIsAuthenticated(false);
-          }
+          if (mountedRef.current) clearAccount();
+          return;
         }
-        if (event === 'SIGNED_IN' || event === 'SIGNED_OUT') {
+        if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
           invalidateContextCache();
+          void applySession(session);
         }
       });
       subscription = data?.subscription || null;
     }
 
     return () => {
-      mounted = false;
+      mountedRef.current = false;
       subscription?.unsubscribe?.();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Adopt a session established outside the password flow (license
-  // activation). Stores the token and marks the clinic authenticated without
-  // a round-trip — the session/account was just established.
-  const adoptSession = useCallback(({ token, clinic }) => {
-    if (token) setToken(token);
-    setClinic(clinic || null);
-    setClinicId(clinic?.id || null);
-    setIsAuthenticated(!!clinic);
-    setInitializing(false);
-  }, []);
+  // Used by the pending/suspended/expired screens ("Check again").
+  const refreshAccount = useCallback(async () => {
+    if (!isSupabaseConfigured || !supabase) {
+      clearAccount();
+      return 'signedOut';
+    }
+    try {
+      const { data } = await supabase.auth.getSession();
+      return await applySession(data?.session, { retryProfile: true });
+    } catch {
+      return accountState(profile);
+    }
+  }, [applySession, clearAccount, profile]);
 
   const logout = useCallback(async () => {
     try {
-      await apiFetch('/auth/logout', { method: 'POST' });
+      if (isSupabaseConfigured && supabase) {
+        await supabase.auth.signOut();
+      }
     } catch {
-      // ignore — session is cleared locally regardless
+      // Local sign-out still happens below.
     }
     clearToken();
     invalidateContextCache();
-    setClinic(null);
-    setClinicId(null);
-    setIsAuthenticated(false);
-  }, []);
+    clearAccount();
+  }, [clearAccount]);
 
   return (
-    <AuthContext.Provider value={{ clinic, clinicId, isAuthenticated, adoptSession, logout, initializing }}>
+    <AuthContext.Provider
+      value={{
+        user,
+        profile,
+        accountStatus,
+        clinic,
+        clinicId,
+        isAuthenticated: accountStatus === 'active',
+        initializing,
+        refreshAccount,
+        logout,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );

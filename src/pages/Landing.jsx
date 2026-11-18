@@ -160,9 +160,9 @@ function Navbar({ menuOpen, setMenuOpen, activeSection }) {
               )}
             </AnimatePresence>
           </div>
-          <Link to="/activate" className="text-xs uppercase tracking-[0.15em] text-gray-500 dark:text-white/50 hover:text-[#1C1C1E] dark:hover:text-white transition-colors cursor-pointer ml-2">{t('landing.nav.logIn')}</Link>
+          <Link to="/login" className="text-xs uppercase tracking-[0.15em] text-gray-500 dark:text-white/50 hover:text-[#1C1C1E] dark:hover:text-white transition-colors cursor-pointer ml-2">{t('landing.nav.logIn')}</Link>
           <a href="#contact" className="px-3.5 py-1.5 rounded-full text-[11px] font-semibold tracking-wider uppercase border dark:border-white/20 border-gray-200 text-gray-500 dark:text-white/80 hover:border-[#6BD879] hover:text-[#6BD879] transition-colors cursor-pointer">{t('landing.nav.requestDemo')}</a>
-          <Link to="/activate">
+          <Link to="/signup">
             <motion.button whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }}
               className="px-4 py-1.5 rounded-full text-[11px] font-semibold tracking-wider uppercase cursor-pointer"
               style={{
@@ -216,10 +216,10 @@ function Navbar({ menuOpen, setMenuOpen, activeSection }) {
               {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
           </div>
-          <Link to="/activate" onClick={() => setMenuOpen(false)} className="block text-sm text-gray-500 dark:text-white/50 hover:text-[#1C1C1E] dark:hover:text-white transition-colors">{t('landing.nav.logIn')}</Link>
+          <Link to="/login" onClick={() => setMenuOpen(false)} className="block text-sm text-gray-500 dark:text-white/50 hover:text-[#1C1C1E] dark:hover:text-white transition-colors">{t('landing.nav.logIn')}</Link>
           <div className="flex flex-col gap-2 pt-2">
             <a href="#contact" onClick={() => setMenuOpen(false)} className="block text-center px-4 py-2 rounded-full text-xs font-semibold tracking-wider uppercase border dark:border-white/20 border-gray-200 text-gray-500 dark:text-white/80 hover:border-[#6BD879] hover:text-[#6BD879] transition-colors cursor-pointer">{t('landing.nav.requestDemo')}</a>
-            <Link to="/activate" onClick={() => setMenuOpen(false)} className="block text-center px-4 py-2 rounded-full text-xs font-semibold tracking-wider uppercase cursor-pointer" style={{ background: 'linear-gradient(123deg, #4CD964, #1C1C1E)', boxShadow: '0 0 0 1px rgba(15,139,139,0.3)' }}>{t('landing.nav.getStarted')}</Link>
+            <Link to="/signup" onClick={() => setMenuOpen(false)} className="block text-center px-4 py-2 rounded-full text-xs font-semibold tracking-wider uppercase cursor-pointer" style={{ background: 'linear-gradient(123deg, #4CD964, #1C1C1E)', boxShadow: '0 0 0 1px rgba(15,139,139,0.3)' }}>{t('landing.nav.getStarted')}</Link>
           </div>
         </motion.div>
       )}
@@ -307,7 +307,7 @@ export default function Landing() {
                 </FadeIn>
                 <FadeIn delay={0.5}>
                   <div className="mt-8 flex flex-wrap items-center gap-4">
-                    <Link to="/activate">
+                    <Link to="/signup">
                       <motion.button whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }}
                         className="px-8 py-3.5 rounded-full text-sm font-semibold tracking-wider uppercase cursor-pointer"
                         style={{
@@ -644,7 +644,7 @@ export default function Landing() {
             <p className={`mt-4 text-lg ${isDark ? 'text-white/50' : 'text-gray-500'}`}>{t('landing.ctaSubtitle')}</p>
           </FadeIn>
           <FadeIn delay={0.3}>
-            <Link to="/activate">
+            <Link to="/signup">
               <motion.button whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }}
                 className="mt-8 px-10 py-4 rounded-full text-sm font-semibold tracking-wider uppercase cursor-pointer inline-flex items-center gap-2"
                 style={{

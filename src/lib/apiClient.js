@@ -32,8 +32,8 @@ export async function apiFetch(path, { method = 'GET', body, formData, timeoutMs
     if (error?.status === 401) {
       clearToken();
       invalidateContextCache();
-      // No forced navigation here: route guards (RequireValidLicense + the
-      // automatic session healing in /activate) own every redirect.
+      // No forced navigation here: the account state in AuthContext and the
+      // route guard own every redirect.
       throw new Error('Session expired');
     }
     throw error;

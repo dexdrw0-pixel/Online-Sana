@@ -32,3 +32,6 @@ release/
 
 # Local embedded dev database (self-provisioned, per-machine)
 .sana-db/
+
+# Local state from scripts/verify-accounts.mjs (contains test credentials)
+scripts/.verify-accounts-state.json

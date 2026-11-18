@@ -3,8 +3,6 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '../context/AuthContext';
-import { clearLicense, readLicense } from '../lib/license';
-import { clearToken } from '../lib/apiClient';
 import { useTheme } from '../context/ThemeContext';
 import { fetchDoctors } from '../data/doctorsData';
 import { fetchServices } from '../data/servicesData';
@@ -92,18 +90,13 @@ export default function Layout({ children }) {
   }, [clinicId]);
 
   const displayName =
-    savedSettings?.clinicName || clinic?.name || readLicense()?.clinic_name || 'Clinic';
+    savedSettings?.clinicName || clinic?.name || 'Clinic';
   const displayLogo = savedSettings?.logoUrl;
 
-  const handleLogout = () => {
-    // License mode: no login session to keep — reset this device's cached
-    // license and local API token. Keep sana_device_id: the Supabase activation
-    // ledger uses it to recognise a re-activation on the same machine without
-    // consuming another activation slot.
-    logout();
-    clearToken();
-    clearLicense();
-    navigate('/activate');
+  const handleLogout = async () => {
+    // Signs the Supabase session out and clears the local account state.
+    await logout();
+    navigate('/login');
   };
 
   const isActive = (to) => location.pathname === to;

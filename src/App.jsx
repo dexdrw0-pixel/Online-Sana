@@ -1,5 +1,5 @@
 import { HashRouter, Routes, Route, Navigate } from 'react-router-dom';
-import { AuthProvider } from './context/AuthContext';
+import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { LanguageProvider } from './context/LanguageContext';
 import { ConnectionProvider } from './context/ConnectionContext';
@@ -8,8 +8,9 @@ import ErrorBoundary from './components/ErrorBoundary';
 import Layout from './components/Layout';
 import RequireValidLicense from './components/RequireValidLicense';
 import ServerSetup from './pages/Setup';
-import Activate from './pages/Activate';
-import ClinicSetup from './pages/ClinicSetup';
+import Login from './pages/Login';
+import Signup from './pages/Signup';
+import AccountStatus from './pages/AccountStatus';
 import Calendar from './pages/Calendar';
 import Patients from './pages/Patients';
 import Analytics from './pages/Analytics';
@@ -19,7 +20,6 @@ import Doctors from './pages/Doctors';
 import Services from './pages/Services';
 import Appointments from './pages/Appointments';
 import Inventory from './pages/Inventory';
-import { readLicense, isExpiredLocal } from './lib/license';
 
 function LicensedRoute({ children }) {
   return (
@@ -29,23 +29,29 @@ function LicensedRoute({ children }) {
   );
 }
 
-// Decides the landing route from the cached license state:
-// no (or expired) license -> /activate, license without clinic setup ->
-// /setup, otherwise -> /dashboard.
+// The signed-in account state is the only thing that decides the landing
+// route. The database enforces the same rule, so an unapproved account that
+// lands on a dashboard would still read nothing.
 function RootRedirect() {
-  const license = readLicense();
-  if (!license || !license.license_id || isExpiredLocal(license)) {
-    return <Navigate to="/activate" replace />;
+  const { initializing, accountStatus } = useAuth();
+
+  if (initializing || accountStatus === 'loading') {
+    return (
+      <div className="min-h-screen bg-[#0F1420] flex items-center justify-center">
+        <p className="text-sm text-gray-400">Starting Sana…</p>
+      </div>
+    );
   }
-  if (license.clinic_setup_complete !== true) {
-    return <Navigate to="/setup" replace />;
-  }
+  if (accountStatus === 'signedOut') return <Navigate to="/login" replace />;
+  if (accountStatus === 'pending') return <Navigate to="/pending" replace />;
+  if (accountStatus === 'suspended') return <Navigate to="/suspended" replace />;
+  if (accountStatus === 'expired') return <Navigate to="/expired" replace />;
   return <Navigate to="/calendar" replace />;
 }
 
 // First-run gate: the very first launch (before a mode is chosen) shows the
 // desktop server/client-mode setup screen instead of the app. This is the
-// unrelated Electron Setup.jsx — NOT the /setup clinic-setup route.
+// unrelated Electron Setup.jsx — NOT an auth route.
 function SetupGate() {
   const needsSetup =
     (typeof window !== 'undefined' && window.sanaDesktop?.config?.needsSetup) || false;
@@ -71,8 +77,11 @@ export default function App() {
             <ErrorBoundary>
           <SetupGate />
           <Routes>
-            <Route path="/activate" element={<Activate />} />
-            <Route path="/setup" element={<ClinicSetup />} />
+            <Route path="/login" element={<Login />} />
+            <Route path="/signup" element={<Signup />} />
+            <Route path="/pending" element={<AccountStatus />} />
+            <Route path="/suspended" element={<AccountStatus />} />
+            <Route path="/expired" element={<AccountStatus />} />
             <Route path="/dashboard" element={<LicensedRoute><Dashboard /></LicensedRoute>} />
             <Route path="/calendar" element={<LicensedRoute><Calendar /></LicensedRoute>} />
             <Route path="/appointments" element={<LicensedRoute><Appointments /></LicensedRoute>} />

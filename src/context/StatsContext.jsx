@@ -26,8 +26,8 @@ export function StatsProvider({ children }) {
   const inFlight = useRef(false);
 
   const reload = useCallback(async ({ silent = false } = {}) => {
-    // Never hit the API before a clinic session exists: on /activate, /setup
-    // and the login screen there is nothing to report on yet, and a failed call
+    // Never hit the API before a clinic session exists: on the login, pending
+    // and status screens there is nothing to report on yet, and a failed call
     // would paint an empty dataset over a good one.
     if (!clinicId || inFlight.current) return;
     inFlight.current = true;

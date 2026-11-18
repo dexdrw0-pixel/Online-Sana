@@ -1,0 +1,356 @@
+# Sana Cloud — Account & Approval Migration
+
+Replaces license-key access with real Supabase accounts, admin approval, and
+database-enforced access control. The old license data is intentionally kept.
+
+- Migration: `supabase/migrations/002_accounts.sql`
+- Verification script: `scripts/verify-accounts.mjs`
+- Prerequisite: `supabase/migrations/001_init.sql`
+
+---
+
+## 1. What changed in the app
+
+### New access flow
+
+| Route | Screen |
+| --- | --- |
+| `/login` | Email or phone + password sign-in |
+| `/signup` | Full name, clinic name, email or phone, password + confirmation |
+| `/pending` | "Account pending activation" + **Check again** + **Log out** |
+| `/suspended` | "Account suspended, contact support" + **Check again** + **Log out** |
+| `/expired` | "Subscription expired, contact support" + **Check again** + **Log out** |
+| `/dashboard`, `/calendar`, … | Existing app, only for `active` accounts |
+
+`/activate` and `/setup` no longer exist as routes. The landing page "Log in"
+links go to `/login`; "Get started" goes to `/signup`.
+
+The sign-in/sign-up screens reuse the existing colours, fonts, cards, buttons
+and motion used by the old activation screen. The three status screens are
+translated in EN/AR/FR and use the same light/dark theme.
+
+### Account state
+
+`AuthContext` now exposes `profile`, `accountStatus`
+(`loading | signedOut | pending | suspended | expired | active`),
+`refreshAccount()` and `logout()`.
+
+- The Supabase session is persisted between launches (`persistSession: true`).
+- Tenant data (`/auth/me`, clinics, patients, …) is requested only when the
+  account state is `active`.
+- Pending/suspended/expired states never call tenant endpoints.
+- Logout exists in the existing sidebar and profile menu, and clears the
+  Supabase session.
+
+### Phone accounts
+
+- Accepted inputs: `05/06/07XXXXXXXX`, `+213XXXXXXXXX`, `00213XXXXXXXXX`,
+  `213XXXXXXXXX`, and the bare 9-digit mobile form.
+- Stored/compared as `213XXXXXXXXX`.
+- Supabase Auth still needs an email, so the account uses
+  `<normalized_phone>@phone.sana.app` under the hood.
+- The user only sees "phone number".
+- The real phone is stored in `profiles.phone`.
+- Phone password resets are manual: the UI says "Contact admin to reset your
+  password". Email accounts use Supabase's reset email.
+
+### Removed license UI/logic
+
+- Deleted: `src/pages/Activate.jsx`, `src/pages/ClinicSetup.jsx`,
+  `src/lib/license.js`.
+- Removed all imports of them from `App.jsx`, `main.jsx`, `Layout.jsx`,
+  `TopBar.jsx`, `Landing.jsx`, `Settings.jsx`.
+- `Settings` now derives the subscription badge from `profile.status` and
+  `profile.subscription_expires_at` instead of the local license cache.
+- The old `licenses` / `license_activations` tables and their data are **not
+  dropped**. The old license RPCs are revoked from `anon`/`authenticated` so
+  they cannot mint accounts anymore.
+- `main.js` still has the old license IPC handler. It is unused by the renderer
+  and harmless; it was left alone to avoid touching unrelated desktop code.
+
+---
+
+## 2. Files
+
+### Added
+
+| File | Purpose |
+| --- | --- |
+| `supabase/migrations/002_accounts.sql` | Profiles, signup trigger, RLS, Storage, admin snippets |
+| `src/lib/accountConfig.js` | `SUPPORT_CONTACT`, `PHONE_EMAIL_DOMAIN` |
+| `src/lib/account.js` | Phone normalisation, signup/signin/reset, profile/status helpers |
+| `src/components/auth/AuthLayout.jsx` | Shared auth shell matching the old activation design |
+| `src/components/auth/MethodToggle.jsx` | Email / phone segmented control |
+| `src/pages/Login.jsx` | Sign-in + forgot-password flow |
+| `src/pages/Signup.jsx` | Account creation |
+| `src/pages/AccountStatus.jsx` | Pending / suspended / expired screens |
+| `scripts/verify-accounts.mjs` | Anon-key-only RLS verification script |
+
+### Modified
+
+| File | Change |
+| --- | --- |
+| `src/App.jsx` | New auth/status routes, status-aware root redirect |
+| `src/main.jsx` | Removed license hydration; mounts the app directly |
+| `src/context/AuthContext.jsx` | Account/profile bootstrap and status states |
+| `src/components/RequireValidLicense.jsx` | Routes by account status; filename kept |
+| `src/components/Layout.jsx` | Removed license cache; logout uses Supabase |
+| `src/components/TopBar.jsx` | Removed license cache; logout uses Supabase |
+| `src/pages/Landing.jsx` | `/activate` → `/login` / `/signup` |
+| `src/pages/Settings.jsx` | Subscription badge from profile |
+| `src/lib/apiClient.js`, `src/lib/supabaseClient.js`, `src/context/StatsContext.jsx` | Comment/wording clean-up only |
+| `src/locales/{en,ar,fr}/translation.json` | New `auth.*` strings |
+| `.gitignore` | Ignores the verify script's local credentials file |
+
+### Deleted
+
+- `src/pages/Activate.jsx`
+- `src/pages/ClinicSetup.jsx`
+- `src/lib/license.js`
+
+---
+
+## 3. Database migration (`002_accounts.sql`)
+
+Run it **after** `001_init.sql`, in the Supabase SQL Editor. Do not use
+`supabase db push`.
+
+### Schema
+
+`public.profiles`:
+
+| Column | Notes |
+| --- | --- |
+| `id` | `auth.users(id)`, primary key, cascade delete |
+| `clinic_id` | References `clinics(id)` |
+| `role` | `owner` / `staff`, default `owner` |
+| `full_name` | |
+| `email` | Lower-cased; unique when not null |
+| `phone` | `213XXXXXXXXX`; unique when not null |
+| `status` | `pending` / `active` / `suspended`, default `pending` |
+| `activated_at` | Auto-set on first transition to active |
+| `subscription_expires_at` | Null = no expiry |
+| `created_at` | |
+
+Unique indexes: `lower(email)` and `phone`.
+
+### Signup trigger
+
+`on_auth_user_created` on `auth.users` (SECURITY DEFINER, fixed
+`search_path`) creates, in one transaction:
+
+1. the `clinics` row,
+2. the `profiles` row with `role = 'owner'` and `status = 'pending'`,
+3. the `clinic_members` row (keeps `cloudApi.getContext()` working).
+
+The client passes only `full_name`, `clinic_name` and the normalised phone in
+signup metadata. It cannot choose `status`, `role` or `clinic_id`.
+
+### Access helper
+
+`public.is_account_active()` returns true only when:
+
+```sql
+status = 'active'
+and (subscription_expires_at is null or subscription_expires_at > now())
+```
+
+### RLS
+
+Every tenant table now has a single policy:
+
+```sql
+using (clinic_id = public.current_clinic_id() and public.is_account_active())
+with check (clinic_id = public.current_clinic_id() and public.is_account_active())
+```
+
+Covered tables: `patients`, `doctors`, `services`, `appointments`, `payments`,
+`treatment_plans`, `treatment_plan_items`, `treatment_plan_status_history`,
+`patient_notes`, `patient_files`, `inventory_items`, `inventory_transactions`,
+`conversations`, `chat_messages`.
+
+Also gated by `is_account_active()`:
+
+- `clinics` select/update
+- `clinic_members` select
+- all four `storage.objects` policies for the private `patient-files` bucket
+
+`current_clinic_id()` remains SECURITY DEFINER so RLS can still resolve the
+tenant even though `clinic_members` is gated.
+
+### Profiles security
+
+- A user can `SELECT` only their own row (the pending screen needs this).
+- A user can `UPDATE` only their own row.
+- Column grants allow only `full_name`.
+- A `protect_profile_fields` trigger raises an error if `status`, `role`,
+  `clinic_id`, `activated_at`, `subscription_expires_at`, `email`, `phone` or
+  `created_at` changes for a non-admin.
+- `postgres` / `supabase_admin` / `service_role` are exempt so the admin
+  snippets and Dashboard Table Editor work.
+- No insert/delete policy or grant exists for normal users.
+
+### Admin snippets
+
+The complete copy-paste block is at the top of
+`supabase/migrations/002_accounts.sql`:
+
+- list pending accounts
+- activate an account (optionally with a subscription end date)
+- suspend an account
+- extend a subscription
+- reset to pending
+- delete an account completely
+
+There is no admin panel in the app by design.
+
+---
+
+## 4. Supabase dashboard settings you must change manually
+
+1. **Disable email confirmation**
+   `Authentication → Providers → Email → "Confirm email" = OFF`.
+   Without this, signup does not return a session and the account lands on the
+   "email confirmation still enabled" error instead of Pending.
+
+2. **Set the Site URL / redirect URLs**
+   `Authentication → URL Configuration`.
+   The reset-password email uses the Site URL (and an allowed redirect URL).
+   Set them to the URL where the dashboard is served.
+
+3. **SMTP (only for email password resets)**
+   `Authentication → Emails / SMTP`.
+   If SMTP is not configured, Supabase's reset email may not be delivered.
+   Phone resets do not use email; they are manual.
+
+4. **Review Auth rate limits**
+   `Authentication → Rate Limits`.
+   Brute-force protection relies on Supabase Auth, not app code. Review:
+   - email/password sign-in rate limit
+   - sign-up rate limit
+   - token refresh rate limit
+   - "Rate limit email sends" if reset emails are enabled
+   Consider enabling CAPTCHA if you expose signup publicly.
+
+5. **Keep the `patient-files` bucket private**
+   It is created private by `001_init.sql`. Do not make it public.
+
+No `service_role` key is used anywhere in the app or the verification script.
+Only the publishable/anon key is used.
+
+---
+
+## 5. Behaviour differences
+
+| Before | Now |
+| --- | --- |
+| A license key unlocked the app | An account is created in `pending`; the admin activates it |
+| `/activate` + `/setup` | `/login`, `/signup`, `/pending`, `/suspended`, `/expired` |
+| Local license cache decided access | Supabase session + `profiles` row decides access |
+| License expiry screen | Subscription-expiry screen driven by `subscription_expires_at` |
+| No logout in cloud mode? | Logout in sidebar and profile menu |
+| License key errors | Supabase auth errors mapped to EN/AR/FR messages |
+| Access checked only by the UI | RLS denies all tenant data while pending/suspended/expired |
+
+The rest of the dashboard (pages, styling, colours, charts, translations,
+dark/light mode) is unchanged.
+
+---
+
+## 6. Verification status
+
+### Passed locally
+
+- `npm.cmd run build` — successful.
+- `npm.cmd run lint` — no errors (only pre-existing warnings; the new
+  `AuthContext` has the same fast-refresh warning as the other contexts).
+- `002_accounts.sql` parsed successfully with `@pgsql/parser` (PostgreSQL 15).
+- All three locale JSON files parse and contain the same 61 `auth.*` keys.
+- `node --check scripts/verify-accounts.mjs` — syntax OK.
+- No remaining references to `lib/license`, `readLicense`, `clearLicense`,
+  `/activate` or `clinic_setup_complete` in `src/`.
+
+### NOT tested against the live project
+
+The target Supabase project still returns **HTTP 404** for `clinics`,
+`profiles`, `licenses` and `patients`, so `001_init.sql` has not been applied
+yet and `002_accounts.sql` cannot run. Therefore these are **unverified**:
+
+- Live signup with email and phone
+- Live pending lockdown on every tenant table
+- Live self-activation rejection
+- Live activate → app opens
+- Live suspend and expired lockout
+- Live two-clinic isolation
+
+I have not claimed any of these work. Do not consider the migration validated
+until the steps below have been run.
+
+### How to verify after applying 001 and 002
+
+1. Apply `001_init.sql`, then `002_accounts.sql` in the SQL Editor.
+2. Turn off "Confirm email" and review rate limits (section 4).
+3. From the repository root:
+
+   ```powershell
+   node scripts/verify-accounts.mjs
+   ```
+
+   This creates one email test account and one phone test account, then asserts
+   for both:
+   - the profile is `pending`;
+   - every tenant table returns 0 rows or is denied;
+   - Storage returns 0 objects or is denied;
+   - a tenant insert is denied;
+   - `status`, `role`, `clinic_id`, `activated_at` and
+     `subscription_expires_at` cannot be self-updated;
+   - `full_name` can be updated.
+
+   It prints the exact `UPDATE` to activate both test accounts, plus cleanup SQL.
+
+4. Run the printed `UPDATE`, then:
+
+   ```powershell
+   node scripts/verify-accounts.mjs --isolation
+   ```
+
+   This signs both accounts in and asserts:
+   - both are active;
+   - each can insert its own patient;
+   - neither can read, update or delete the other clinic's patient;
+   - neither can read the other's profile;
+   - each can still read its own data.
+
+5. Manual suspend/expiry check (SQL Editor):
+
+   ```sql
+   -- suspend
+   update public.profiles set status = 'suspended' where id = '<AUTH_USER_UUID>';
+
+   -- expire
+   update public.profiles
+      set status = 'active', subscription_expires_at = now() - interval '1 day'
+    where id = '<AUTH_USER_UUID>';
+   ```
+
+   Press **Check again** in the app. Both must show the locked screen, and
+   direct REST requests with that user's token must return no tenant rows.
+
+6. Clean up the test accounts with the SQL printed by the script.
+
+---
+
+## 7. Known limitations
+
+- The migration does not backfill `profiles` for `auth.users` that existed
+  before `002`. The target project has no schema yet, so there is nothing to
+  backfill. If you apply this to a database that already has license-era auth
+  users, create pending profiles for them manually before announcing the
+  account login.
+- Two users from the same clinic are not supported by the UI. The schema has
+  `role = 'staff'` and `clinic_members`, but signup always creates one owner
+  per account. Adding staff is an admin/SQL task.
+- Changing `phone` or `email` after signup is intentionally blocked
+  (`full_name` only). Changing a phone would desync the synthetic login email.
+- Supabase Auth's rate limits are the only brute-force protection; there is no
+  app-level lockout counter.

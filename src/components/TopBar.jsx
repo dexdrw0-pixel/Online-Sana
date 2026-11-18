@@ -3,8 +3,6 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '../context/AuthContext';
-import { clearLicense } from '../lib/license';
-import { clearToken } from '../lib/apiClient';
 import { useTheme } from '../context/ThemeContext';
 import { useClinicStats } from '../context/StatsContext';
 import { useNotifications } from '../hooks/useNotifications';
@@ -122,11 +120,9 @@ export default function TopBar({ clinicName, onToggleSidebar }) {
     setShowSearch(false);
   };
 
-  const handleLogout = () => {
-    logout();
-    clearToken();
-    clearLicense();
-    navigate('/activate');
+  const handleLogout = async () => {
+    await logout();
+    navigate('/login');
   };
 
   return (

@@ -21,7 +21,7 @@ export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
 if (!isSupabaseConfigured) {
   console.warn(
     '[supabase] VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY are not set. ' +
-      'Activation and all cloud data access will be unavailable until they are configured.'
+      'Account login and all cloud data access will be unavailable until they are configured.'
   );
 }
 
