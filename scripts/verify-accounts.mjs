@@ -482,8 +482,11 @@ update public.profiles
 function derivedAccountState(profile, now = Date.now()) {
   if (!profile) return 'pending';
   if (profile.status === 'suspended') return 'suspended';
-  if (profile.clinic && profile.clinic.is_active === false) return 'pending';
-  if (profile.status !== 'active') return 'pending';
+  if (profile.clinic) {
+    if (profile.clinic.is_active === false) return 'pending';
+  } else if (profile.status !== 'active') {
+    return 'pending';
+  }
   if (
     profile.subscription_expires_at &&
     new Date(profile.subscription_expires_at).getTime() <= now

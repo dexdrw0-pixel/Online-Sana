@@ -43,13 +43,18 @@ export function phoneAccountEmail(normalizedPhone) {
 
 // Single source of truth for which screen a signed-in account sees.
 //
-// Approval lives on the clinic (clinics.is_active), not on the profile. A
-// profile is only 'suspended' when an individual member is blocked.
+// Approval lives on the clinic (clinics.is_active). 'pending' and 'active' on
+// the profile no longer grant or deny anything; only 'suspended' does. The
+// status check below is a fallback for when the clinic row cannot be read at
+// all (e.g. 004_clinic_activation.sql not applied yet).
 export function accountState(profile) {
   if (!profile) return 'pending';
   if (profile.status === 'suspended') return 'suspended';
-  if (profile.clinic && profile.clinic.is_active === false) return 'pending';
-  if (profile.status !== 'active') return 'pending';
+  if (profile.clinic) {
+    if (profile.clinic.is_active === false) return 'pending';
+  } else if (profile.status !== 'active') {
+    return 'pending';
+  }
   if (
     profile.subscription_expires_at &&
     new Date(profile.subscription_expires_at).getTime() <= Date.now()
@@ -60,7 +65,8 @@ export function accountState(profile) {
 }
 
 export function isSubscriptionCurrent(profile) {
-  if (!profile || profile.status !== 'active') return false;
+  if (!profile) return false;
+  if (profile.status === 'suspended') return false;
   if (profile.clinic && profile.clinic.is_active === false) return false;
   if (!profile.subscription_expires_at) return true;
   return new Date(profile.subscription_expires_at).getTime() > Date.now();

@@ -267,19 +267,21 @@ export default function Doctors() {
       </div>
 
       {showForm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onClick={() => setShowForm(false)}>
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-black/30 p-4" onClick={() => setShowForm(false)}>
+          <div className="flex min-h-full items-center justify-center">
           <motion.div
-            className="bg-white dark:bg-[#1A2235] rounded-2xl shadow-xl w-full max-w-md"
+            className="bg-white dark:bg-[#1A2235] rounded-2xl shadow-xl w-full max-w-md max-h-[calc(100vh-2rem)] flex flex-col overflow-hidden"
             onClick={e => e.stopPropagation()}
             initial={reduced ? undefined : { opacity: 0, scale: 0.95 }}
             animate={reduced ? undefined : { opacity: 1, scale: 1 }}
           >
-            <div className="flex items-center justify-between p-6 border-b border-gray-100 dark:border-gray-700/30">
+            <div className="flex items-center justify-between p-6 border-b border-gray-100 dark:border-gray-700/30 shrink-0">
               <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-100">{editing ? t('doctors.editDoctor') : t('doctors.addDoctor')}</h2>
               <button onClick={() => setShowForm(false)}
                 className="text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300 text-xl leading-none cursor-pointer">&times;</button>
             </div>
-            <form onSubmit={handleSubmit} className="p-6 space-y-4">
+            <form onSubmit={handleSubmit} className="flex flex-col min-h-0 flex-1">
+              <div className="p-6 space-y-4 overflow-y-auto">
               <div>
                 <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{t('doctors.name')}</label>
                 <input type="text" value={form.name} onChange={e => setForm({...form, name: e.target.value})}
@@ -404,7 +406,8 @@ export default function Doctors() {
                 )}
                 <p className="mt-1.5 text-[11px] text-gray-400 dark:text-gray-500">{t('doctors.workingHoursHint')}</p>
               </div>
-              <div className="flex gap-3 pt-2">
+              </div>
+              <div className="flex gap-3 px-6 py-4 border-t border-gray-100 dark:border-gray-700/30 shrink-0">
                 <button type="submit"
                   className="flex-1 py-2.5 bg-green-600 hover:bg-green-700 text-white rounded-xl font-medium transition-colors cursor-pointer">
                   {editing ? t('common.saveChanges') : t('doctors.addDoctor')}
@@ -416,6 +419,7 @@ export default function Doctors() {
               </div>
             </form>
           </motion.div>
+          </div>
         </div>
       )}
     </div>
