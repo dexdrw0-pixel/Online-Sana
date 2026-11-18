@@ -464,13 +464,13 @@ async function lockedPhase(expected) {
 
   for (const key of ['email', 'phone']) {
     const account = state.accounts[key];
-    const client = await signInExisting(account).catch((error) => {
+    const signedIn = await signInExisting(account).catch((error) => {
       fail(`${key} account can still sign in`, error.message);
       return null;
     });
-    if (!client) continue;
+    if (!signedIn) continue;
 
-    const { profile } = client;
+    const { client, profile } = signedIn;
     pass(`${key} account can sign in (app then shows the locked screen)`);
 
     if (!profile) {
