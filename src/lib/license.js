@@ -13,7 +13,8 @@
 // go through RPCs.
 
 import { supabase, isSupabaseConfigured } from './supabaseClient';
-import { apiFetch, getToken, setToken } from './apiClient';
+import { getToken, setToken, clearToken } from './apiClient';
+import { invalidateContextCache } from './cloudApi';
 
 export const DEVICE_STORAGE_KEY = 'sana_device_id';
 export const LICENSE_STORAGE_KEY = 'sana_license';
@@ -268,51 +269,112 @@ export function licenseErrorMessage(code, fallback = 'Activation failed. Please 
   }
 }
 
-// ── Local session bridge ───────────────────────────────────────────────────
-// The dashboard reads/writes the LOCAL database behind a bearer session
-// (sana_token). After a license is activated + linked in Supabase, mirror the
-// licensed clinic locally and adopt the issued session. The server endpoint is
-// idempotent by license_id, so healing a lost session is a single call.
+// ── Cloud session bridge ────────────────────────────────────────────────────
+// The dashboard's data layer authenticates with Supabase Auth (RLS uses the
+// JWT's auth.uid()). There is no signup/login screen: activation provisions a
+// synthetic account for the license via the security-definer
+// provision_license_account() RPC, then this client signs in with a generated
+// per-device secret. The secret is kept with the license cache so healing a
+// lost session later is a single sign-in.
 
-export async function establishLocalSession({ licenseId, clinicName, ownerName, plan }) {
-  const deviceFingerprint = getDeviceFingerprint();
-  // In Electron, record the activated license in the server's on-disk ledger
-  // BEFORE the network call: the HTTP endpoint only mirrors/repairs licenses
-  // it can tie to this install, so the embedded app seeds it through the
-  // main-process channel (not over the network API).
-  if (typeof window !== 'undefined' && window.sanaDesktop?.registerLicense) {
-    await window.sanaDesktop.registerLicense({
-      license_id: licenseId,
-      fingerprint: deviceFingerprint,
-      clinic_name: clinicName,
-      owner_name: ownerName,
-      plan: plan ?? null,
-    });
+const AUTH_SECRET_BYTES = 24;
+
+function randomSecret() {
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(AUTH_SECRET_BYTES);
+    crypto.getRandomValues(bytes);
+    return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
   }
-  const data = await apiFetch('/auth/license', {
-    method: 'POST',
-    timeoutMs: 15000,
-    body: {
-      license_id: licenseId,
-      clinic_name: clinicName,
-      owner_name: ownerName,
-      plan: plan ?? null,
-      device_fingerprint: deviceFingerprint,
-    },
-  });
-  if (!data?.token || !data?.clinic) {
-    throw new Error('The local service did not return a session.');
-  }
-  setToken(data.token);
-  return data;
+  // Non-secure-context fallback. Still >= 16 chars, as the RPC requires.
+  return `${randomId()}${randomId()}`.replace(/-/g, '');
 }
 
-// Re-create the local session from the cached license (after a token expiry,
-// DB reinstall, etc.). Returns the session { token, clinic } or null when
-// there is nothing to heal (no token needed, or no completed setup cached).
-// Throws when the local service is unreachable or refuses.
+export function licenseAccountEmail(licenseId) {
+  return `license-${String(licenseId || '').toLowerCase()}@sana.local`;
+}
+
+// Provision (idempotently) + sign in. Returns { token, clinic, user } so the
+// existing pages can keep calling adoptSession(session) unchanged.
+export async function establishLocalSession({ licenseId, clinicName, ownerName, plan }) {
+  requireSupabase();
+  if (!licenseId) throw new Error('This device has no license to start a session with.');
+
+  const deviceFingerprint = getDeviceFingerprint();
+  const secret = readLicense()?.auth_secret || randomSecret();
+
+  const { data, error } = await supabase.rpc('provision_license_account', {
+    p_license_id: licenseId,
+    p_device_fingerprint: deviceFingerprint,
+    p_secret: secret,
+    p_clinic_name: clinicName || null,
+    p_owner_name: ownerName || null,
+    p_plan: plan ?? null,
+  });
+  if (error) throw error;
+
+  if (!data?.success) {
+    const failure = new Error(
+      licenseErrorMessage(data?.error, 'Could not start a cloud session for this license.')
+    );
+    failure.code = data?.error;
+    throw failure;
+  }
+
+  const email = data.email || licenseAccountEmail(licenseId);
+  const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
+    email,
+    password: secret,
+  });
+  if (authError) {
+    const failure = new Error(
+      authError.message || 'Could not sign in to the cloud account for this license.'
+    );
+    failure.status = authError.status;
+    throw failure;
+  }
+
+  const accessToken = authData?.session?.access_token;
+  if (!accessToken) {
+    throw new Error('The cloud service did not return a session.');
+  }
+
+  setToken(accessToken);
+  invalidateContextCache();
+  // Persist the generated secret next to the license so the session can be
+  // re-established without another activation prompt.
+  await writeLicense({ auth_secret: secret, auth_email: email });
+
+  return {
+    token: accessToken,
+    clinic: data.clinic || null,
+    user: authData.session.user || null,
+  };
+}
+
+// Re-establish the Supabase session from the cached license (after a token
+// expiry, cleared browser storage, etc.). Returns the session { token, clinic }
+// when it had to heal, or null when a live session already exists / there is
+// nothing to heal. Throws when the cloud service is unreachable or refuses.
 export async function ensureLocalSession() {
-  if (getToken()) return null;
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const { data } = await supabase.auth.getSession();
+      if (data?.session?.access_token) {
+        // supabase-js refreshed the session; keep the synchronous marker in
+        // sync and let AuthContext's /auth/me round-trip do the rest.
+        setToken(data.session.access_token);
+        return null;
+      }
+      // No real session: a stale marker must not make the guard think we are
+      // connected, so drop it before healing.
+      if (getToken()) clearToken();
+    } catch {
+      // Treat a failed session read like a missing one and try to heal.
+    }
+  } else if (getToken()) {
+    return null;
+  }
+
   const license = readLicense();
   if (!license?.license_id || license.clinic_setup_complete !== true || isExpiredLocal(license)) {
     return null;

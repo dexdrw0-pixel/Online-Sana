@@ -20,6 +20,11 @@ import { createLicenseStore } from './server/licenseStore.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
+// This branch is the Sana Cloud build: renderer -> Supabase only. Setting
+// SANA_CLOUD=0 restores the old embedded-server boot for local debugging; the
+// complete offline implementation lives untouched on `main`.
+const CLOUD_MODE = process.env.SANA_CLOUD !== '0';
+
 const isDev = !app.isPackaged;
 const VITE_DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL || 'http://localhost:5173';
 const API_PORT = Number(process.env.API_PORT) || 4100;
@@ -83,6 +88,24 @@ function ensureServerConfig() {
 }
 
 function buildRendererConfig(mode, cfg) {
+  // Sana Cloud build: there is no local/LAN HTTP service at all. The renderer
+  // talks straight to Supabase, so the historical base URLs and pairing fields
+  // are empty and the first-run LAN role screen is never forced. The offline
+  // build remains available on the untouched `main` branch.
+  if (CLOUD_MODE) {
+    return {
+      mode: 'cloud',
+      apiBase: '',
+      fileBase: '',
+      serverId: null,
+      deviceToken: null,
+      clinicName: null,
+      autostart: false,
+      needsSetup: false,
+      lanAddress: null,
+    };
+  }
+
   // The renderer always talks to loopback for an embedded server; for a LAN
   // client the base is the paired clinic server's address.
   const apiBase =
@@ -169,6 +192,7 @@ function registerIpc() {
 
   ipcMain.handle('sana:status', async () => {
     const cfg = readLanConfig() || {};
+    if (CLOUD_MODE) return { mode: 'cloud', serverId: null, autostart: false };
     return { mode: cfg.mode, serverId: cfg.serverId, autostart: !!cfg.autostart };
   });
 
@@ -185,6 +209,7 @@ function registerIpc() {
     if (bootRun) return { ok: false, error: 'startup still in progress' };
     if (bootInFlight || !mainWindow) return { ok: false, error: 'boot already in progress' };
     const cfg = readLanConfig() || {};
+    if (CLOUD_MODE) return { ok: true, error: null, booted: true };
     if (cfg.mode === 'client') return { ok: false, error: 'client mode needs no local boot' };
     bootInFlight = true;
     try {
@@ -478,7 +503,7 @@ async function createWindow() {
   process.env.SANA_CONFIG_FILE = path.join(userData, 'app-config.json');
   ensureServerConfig();
   const cfg = readLanConfig() || {};
-  const mode = cfg.mode;
+  const mode = CLOUD_MODE ? 'cloud' : cfg.mode;
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -538,8 +563,9 @@ async function createWindow() {
     // dev server, so we boot the embedded SQLite + HTTP transport the same way
     // the packaged app does, then load the dev URL instead of dist/index.html.
     // LAN client machines keep no local server (the renderer reaches the clinic
-    // server over the network and the UI owns health gating).
-    if (mode === 'client') {
+    // server over the network and the UI owns health gating). Cloud builds
+    // likewise own no local database or HTTP transport.
+    if (CLOUD_MODE || mode === 'client') {
       await mainWindow.loadURL(VITE_DEV_SERVER_URL);
       return;
     }
@@ -559,10 +585,11 @@ async function createWindow() {
   // Loading screen + error screen live next to the bundled binaries.
   const appHtml = path.join(__dirname, 'dist', 'index.html');
 
-  if (mode === 'client') {
+  if (CLOUD_MODE || mode === 'client') {
     // LAN client: no embedded database, no API server on this machine. The
     // renderer talks to the clinic server over the network, so we boot the SPA
     // straight away (health gating happens in the UI's connection banner).
+    // Cloud build: same — Supabase is the only backend.
     await mainWindow.loadFile(appHtml);
     return;
   }

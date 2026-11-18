@@ -1,31 +1,38 @@
-// Supabase client for license RPCs only.
+// Single Supabase client for the cloud build.
 //
-// The `licenses` and `license_activations` tables are fully RLS-locked (no
-// direct client access) — the client must ONLY call the three RPC functions
-// via supabase.rpc():
-//   - activate_license(p_key_hash, p_device_fingerprint)
-//   - check_license_status(p_license_id, p_device_fingerprint)
-//   - link_license_to_clinic(p_license_id, p_clinic_name, p_owner_name, p_device_fingerprint)
+// The whole application data layer now goes through this client. Only the
+// project URL and the *publishable/anon* key are used — never a service_role
+// key, which must never be shipped to a renderer.
 //
-// Requires build-time env vars (Vite):
+// Required Vite env vars:
 //   VITE_SUPABASE_URL
 //   VITE_SUPABASE_ANON_KEY
 //
-// If either is missing, `supabase` is null and the license lib surfaces a
-// clear "not configured" error instead of crashing.
+// If either is missing, `supabase` is null and callers surface a clear
+// "not configured" error instead of crashing at import time.
 
 import { createClient } from '@supabase/supabase-js';
 
-const url = import.meta.env.VITE_SUPABASE_URL;
-const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
+export const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
+export const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
 
-export const isSupabaseConfigured = Boolean(url && anonKey);
+export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
 
 if (!isSupabaseConfigured) {
   console.warn(
     '[supabase] VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY are not set. ' +
-      'License activation (/activate) will be unavailable until they are configured.'
+      'Activation and all cloud data access will be unavailable until they are configured.'
   );
 }
 
-export const supabase = isSupabaseConfigured ? createClient(url, anonKey) : null;
+export const supabase = isSupabaseConfigured
+  ? createClient(supabaseUrl, supabaseAnonKey, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        // Electron loads the SPA from file:// (and the dev build from
+        // localhost); there is no OAuth redirect to detect.
+        detectSessionInUrl: false,
+      },
+    })
+  : null;

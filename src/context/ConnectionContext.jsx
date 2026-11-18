@@ -1,20 +1,16 @@
 import { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
-import { API_BASE } from '../lib/apiClient';
-
-// Sentinel for "request carries our device token" — same value apiClient sends.
-const DEVICE_HEADER = 'X-Sana-Device';
+import { apiFetch } from '../lib/apiClient';
 
 const ConnectionContext = createContext(null);
 
-const desktop = (typeof window !== 'undefined' && window.sanaDesktop?.config) || null;
-
-// Polls this machine's configured API endpoint. In client mode the endpoint is
-// the clinic server on the LAN, so this directly drives the status banner:
+// Polls Sana Cloud reachability. The offline build also distinguished LAN
+// servers/paired devices; in the cloud build those states cannot occur, so the
+// banner only ever shows "connected" or "unavailable". The context shape and
+// the existing ConnectionBanner translations are unchanged.
+//
 //   connecting  -> first check in flight
-//   connected   -> server healthy (same clinic, if known)
-//   unavailable -> server unreachable (off / network cable out)
-//   wrong-server-> a server answered but it is not the clinic we paired with
-//   pairing     -> endpoint answers but refuses us (device gate) while unpaired
+//   connected   -> Supabase answered
+//   unavailable -> Supabase unreachable (offline / DNS / project paused)
 const POLL_MS = 4000;
 
 export function ConnectionProvider({ children }) {
@@ -26,35 +22,14 @@ export function ConnectionProvider({ children }) {
   const check = useCallback(async () => {
     if (inFlight.current) return;
     inFlight.current = true;
-    const started = Date.now();
     try {
-      const res = await fetch(`${API_BASE}/health`, {
-        headers: desktop?.deviceToken ? { [DEVICE_HEADER]: desktop.deviceToken } : {},
-        signal: AbortSignal.timeout(2500),
-      });
-      const data = await res.json().catch(() => null);
-      if (res.ok && data?.trusted === false) {
-        // The server answered but refuses us at the device gate.
-        setStatus('pairing');
-      } else if (res.ok) {
-        // Client machines remember which clinic server they paired with; a
-        // different serverId means the wrong clinic answered.
-        if (desktop?.mode === 'client' && desktop?.serverId && data?.serverId && data.serverId !== desktop.serverId) {
-          setStatus('wrong-server');
-        } else if (data?.ok) {
-          setStatus('connected');
-        } else {
-          setStatus('unavailable');
-        }
-      } else {
-        setStatus('unavailable');
-      }
+      const data = await apiFetch('/health', { timeoutMs: 4000 });
+      setStatus(data?.ok ? 'connected' : 'unavailable');
     } catch {
       setStatus('unavailable');
     } finally {
       inFlight.current = false;
       setLastChecked(new Date());
-      void started;
     }
   }, []);
 
