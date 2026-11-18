@@ -33,6 +33,7 @@ export default function AccountStatus() {
   const { accountStatus, refreshAccount, logout } = useAuth();
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
 
   const variant = COPY[accountStatus] ? accountStatus : 'pending';
   const copy = COPY[variant];
@@ -46,10 +47,12 @@ export default function AccountStatus() {
   const handleCheck = async () => {
     setChecking(true);
     setError('');
+    setNotice('');
     try {
       const status = await refreshAccount();
       if (status === 'active') navigate('/calendar', { replace: true });
       else if (status === 'signedOut') navigate('/login', { replace: true });
+      else setNotice(t('auth.stillLocked'));
     } catch {
       setError(t('auth.genericError'));
     } finally {
@@ -91,6 +94,12 @@ export default function AccountStatus() {
         {error && (
           <p className="mt-4 text-sm px-4 py-2 rounded-lg bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-900/20 dark:text-amber-300 dark:border-amber-900/40">
             {error}
+          </p>
+        )}
+
+        {!error && notice && (
+          <p className="mt-4 text-sm px-4 py-2 rounded-lg bg-gray-50 text-gray-600 border border-gray-200 dark:bg-gray-800/40 dark:text-gray-300 dark:border-gray-700">
+            {notice}
           </p>
         )}
 

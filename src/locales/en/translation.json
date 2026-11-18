@@ -909,6 +909,7 @@
     "contact": "Need help? {{contact}}",
     "checkAgain": "Check again",
     "checking": "Checking...",
+    "stillLocked": "Access is still locked. Nothing has changed yet.",
     "logout": "Log out"
   }
 }

@@ -909,6 +909,7 @@
     "contact": "Besoin d'aide ? {{contact}}",
     "checkAgain": "Vérifier à nouveau",
     "checking": "Vérification...",
+    "stillLocked": "L'accès est toujours verrouillé. Rien n'a changé pour le moment.",
     "logout": "Se déconnecter"
   }
 }
