@@ -10,6 +10,10 @@
 //   node scripts/verify-accounts.mjs --isolation # after activating the two
 //                                                # test accounts with the
 //                                                # printed SQL
+//   node scripts/verify-accounts.mjs --locked=suspended
+//   node scripts/verify-accounts.mjs --locked=expired
+//                                                # after the matching UPDATE
+//                                                # from the admin SQL below
 //
 // Exit code 0 = every assertion passed; 1 = at least one failed.
 //
@@ -422,12 +426,151 @@ async function isolationPhase() {
   await a.client.from('patients').delete().eq('id', patientA.id);
   if (patientB) await b.client.from('patients').delete().eq('id', patientB.id);
   info('Deleted both test patients (best effort).');
+
+  console.log('\n== Next step (admin, SQL Editor) ==');
+  console.log('Suspend both test accounts:');
+  console.log(`
+update public.profiles
+   set status = 'suspended'
+ where id in ('${state.accounts.email.userId}', '${state.accounts.phone.userId}');
+`);
+  console.log('Then run: node scripts/verify-accounts.mjs --locked=suspended');
+}
+
+// Mirrors accountState() in src/lib/account.js: the screen the shipped app shows
+// for a profile. Kept in sync by hand because that module reads import.meta.env.
+function derivedAccountState(profile, now = Date.now()) {
+  if (!profile) return 'pending';
+  if (profile.status === 'suspended') return 'suspended';
+  if (profile.status !== 'active') return 'pending';
+  if (
+    profile.subscription_expires_at &&
+    new Date(profile.subscription_expires_at).getTime() <= now
+  ) {
+    return 'expired';
+  }
+  return 'active';
+}
+
+async function lockedPhase(expected) {
+  const state = readState();
+  if (!state?.accounts?.email || !state?.accounts?.phone) {
+    console.error('No saved test accounts. Run without --isolation first.');
+    process.exitCode = 1;
+    return;
+  }
+
+  console.log(`\n== Locked-account verification (expecting "${expected}") ==\n`);
+
+  for (const key of ['email', 'phone']) {
+    const account = state.accounts[key];
+    const client = await signInExisting(account).catch((error) => {
+      fail(`${key} account can still sign in`, error.message);
+      return null;
+    });
+    if (!client) continue;
+
+    const { profile } = client;
+    pass(`${key} account can sign in (app then shows the locked screen)`);
+
+    if (!profile) {
+      fail(`${key} profile is readable while locked`, 'profile row missing');
+      continue;
+    }
+    pass(`${key} profile is readable while locked (needed by the status screen)`);
+
+    const actual = derivedAccountState(profile);
+    if (actual === expected) {
+      pass(`${key} resolves to "${expected}" (status=${profile.status}, expires=${profile.subscription_expires_at})`);
+    } else {
+      fail(`${key} resolves to "${expected}"`, `got "${actual}" (status=${profile.status}, expires=${profile.subscription_expires_at})`);
+    }
+
+    // No tenant data, no storage, no writes while locked.
+    let leaked = 0;
+    for (const table of TENANT_TABLES) {
+      const { data: rows, error: selectError } = await client
+        .from(table)
+        .select('id')
+        .limit(1);
+      if (selectError) continue;
+      if (Array.isArray(rows) && rows.length > 0) {
+        leaked += 1;
+        fail(`locked ${key}: ${table} LEAKED rows`, JSON.stringify(rows.slice(0, 2)));
+      }
+    }
+    if (leaked === 0) pass(`locked ${key}: all ${TENANT_TABLES.length} tenant tables return 0 rows / denied`);
+
+    const { data: objects, error: storageError } = await client.storage
+      .from('patient-files')
+      .list('');
+    if (storageError) {
+      pass(`locked ${key}: storage denied (${storageError.message})`);
+    } else if (!objects || objects.length === 0) {
+      pass(`locked ${key}: storage returns 0 objects`);
+    } else {
+      fail(`locked ${key}: storage LEAKED objects`, JSON.stringify(objects.slice(0, 2)));
+    }
+
+    const { data: inserted, error: insertError } = await client
+      .from('patients')
+      .insert({ clinic_id: profile.clinic_id, name: `LOCKED WRITE ${key}` })
+      .select('id');
+    if (insertError || !inserted || inserted.length === 0) {
+      pass(`locked ${key}: tenant insert denied`);
+    } else {
+      fail(`locked ${key}: tenant insert SUCCEEDED`, JSON.stringify(inserted));
+    }
+
+    // A locked account must not be able to lift its own lock.
+    const { data: revived, error: reviveError } = await client
+      .from('profiles')
+      .update({ status: 'active', subscription_expires_at: null })
+      .eq('id', profile.id)
+      .select('id, status');
+    if (reviveError || !revived || revived.length === 0) {
+      pass(`locked ${key}: cannot self-reactivate`);
+    } else {
+      fail(`locked ${key}: SELF-REACTIVATION SUCCEEDED`, JSON.stringify(revived));
+    }
+  }
+
+  console.log('\n== Next step ==');
+  if (expected === 'suspended') {
+    console.log('Expire the subscription for the expired-state test:');
+    console.log(`
+update public.profiles
+   set status = 'active',
+       subscription_expires_at = now() - interval '1 day'
+ where id in ('${state.accounts.email.userId}', '${state.accounts.phone.userId}');
+`);
+    console.log('Then run: node scripts/verify-accounts.mjs --locked=expired');
+  } else if (expected === 'expired') {
+    console.log('Cleanup when finished:');
+    console.log(`
+delete from public.clinics
+ where id in ('${state.accounts.email.clinicId}', '${state.accounts.phone.clinicId}');
+delete from auth.users
+ where id in ('${state.accounts.email.userId}', '${state.accounts.phone.userId}');
+`);
+  }
 }
 
 async function main() {
-  const isolation = process.argv.includes('--isolation');
-  if (isolation) await isolationPhase();
-  else await pendingPhase();
+  const lockedArg = process.argv.find((arg) => arg.startsWith('--locked'));
+  if (lockedArg) {
+    const expected = lockedArg.includes('=') ? lockedArg.split('=')[1] : '';
+    if (expected !== 'suspended' && expected !== 'expired') {
+      console.error('Use --locked=suspended or --locked=expired.');
+      process.exitCode = 1;
+      return;
+    }
+    await lockedPhase(expected);
+  } else if (process.argv.includes('--isolation')) {
+    await isolationPhase();
+  } else {
+    await pendingPhase();
+  }
 
   console.log(`\n== Result: ${passes} passed, ${failures} failed ==`);
   process.exitCode = failures === 0 ? 0 : 1;

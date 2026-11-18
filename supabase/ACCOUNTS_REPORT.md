@@ -270,21 +270,36 @@ dark/light mode) is unchanged.
 - No remaining references to `lib/license`, `readLicense`, `clearLicense`,
   `/activate` or `clinic_setup_complete` in `src/`.
 
-### NOT tested against the live project
+### Passed against the live project
 
-The target Supabase project still returns **HTTP 404** for `clinics`,
-`profiles`, `licenses` and `patients`, so `001_init.sql` has not been applied
-yet and `002_accounts.sql` cannot run. Therefore these are **unverified**:
+Target: `https://ejfzawyhudjxvrazvwqk.supabase.co`, using only the
+publishable/anon key (no `service_role` anywhere). `001_init.sql` and
+`002_accounts.sql` are applied.
 
-- Live signup with email and phone
-- Live pending lockdown on every tenant table
-- Live self-activation rejection
-- Live activate → app opens
-- Live suspend and expired lockout
-- Live two-clinic isolation
+`node scripts/verify-accounts.mjs` — **48 passed, 0 failed** (one email account
+and one phone account created through the real signup endpoint):
 
-I have not claimed any of these work. Do not consider the migration validated
-until the steps below have been run.
+- signup created a `pending` profile and a linked clinic for both methods;
+- all 14 tenant tables returned 0 rows (no rows leaked);
+- Storage `patient-files` returned 0 objects;
+- an insert into `patients` was denied;
+- self-updates of `status`, `role`, `clinic_id`, `activated_at` and
+  `subscription_expires_at` were all rejected;
+- updating `full_name` still worked.
+
+This was confirmed again after the last signup retry, so the "Confirm email =
+off" setting is in effect.
+
+### Still to run (needs one admin SQL step each)
+
+These require the SQL printed by the script in the SQL Editor, because the app
+never holds an admin key:
+
+- Live activate → app opens, and live two-clinic isolation
+- Live suspend lockout
+- Live subscription-expiry lockout
+
+They are not claimed as working until they pass.
 
 ### How to verify after applying 001 and 002
 
@@ -330,11 +345,21 @@ until the steps below have been run.
    -- expire
    update public.profiles
       set status = 'active', subscription_expires_at = now() - interval '1 day'
-    where id = '<AUTH_USER_UUID>';
+     where id = '<AUTH_USER_UUID>';
    ```
 
-   Press **Check again** in the app. Both must show the locked screen, and
-   direct REST requests with that user's token must return no tenant rows.
+   Then run the matching automated check:
+
+   ```powershell
+   node scripts/verify-accounts.mjs --locked=suspended   # expect locked state + 0 rows
+   node scripts/verify-accounts.mjs --locked=expired     # after the expire UPDATE
+   ```
+
+   Each asserts the profile resolves to the locked state, the user can still
+   sign in (so the app can show the status screen), every tenant table returns
+   0 rows, Storage is empty, writes are denied, and the account cannot
+   reactivate itself. Press **Check again** in the app to confirm the UI shows
+   the locked screen.
 
 6. Clean up the test accounts with the SQL printed by the script.
 
