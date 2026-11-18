@@ -12,8 +12,10 @@
 //                                                # printed SQL
 //   node scripts/verify-accounts.mjs --locked=suspended
 //   node scripts/verify-accounts.mjs --locked=expired
-//                                                # after the matching UPDATE
-//                                                # from the admin SQL below
+//   node scripts/verify-accounts.mjs --locked=clinic
+//                                                # after the matching admin
+//                                                # UPDATE from the SQL printed
+//                                                # by the previous phase
 //
 // Exit code 0 = every assertion passed; 1 = at least one failed.
 //
@@ -115,7 +117,7 @@ function writeState(state) {
 async function getProfile(client, userId) {
   const { data, error } = await client
     .from('profiles')
-    .select('id, clinic_id, role, full_name, email, phone, status, activated_at, subscription_expires_at')
+    .select('id, clinic_id, role, full_name, email, phone, status, activated_at, subscription_expires_at, clinic:clinics(is_active)')
     .eq('id', userId)
     .maybeSingle();
   if (error) throw error;
@@ -175,6 +177,18 @@ async function signUpTestAccount({ method, suffix, label }) {
     fail(`${method} signup linked a clinic`, 'clinic_id is empty');
   } else {
     pass(`${method} signup linked a clinic (${profile.clinic_id})`);
+  }
+
+  // Approval lives on the clinic: a brand-new clinic must be inactive.
+  if (!profile.clinic) {
+    fail(
+      `${method} clinic is readable while pending`,
+      'clinic embed is null — is 004_clinic_activation.sql applied?'
+    );
+  } else if (profile.clinic.is_active === false) {
+    pass(`${method} clinic starts inactive (awaits admin approval)`);
+  } else {
+    fail(`${method} clinic starts inactive`, 'clinics.is_active is already true');
   }
 
   // A. Every tenant table must return zero rows (or deny) while pending.
@@ -246,6 +260,18 @@ async function signUpTestAccount({ method, suffix, label }) {
     }
   }
 
+  // D2. A pending account must not be able to approve its own clinic.
+  const { data: selfApproved, error: approveError } = await client
+    .from('clinics')
+    .update({ is_active: true })
+    .eq('id', profile.clinic_id)
+    .select('id, is_active');
+  if (approveError || !selfApproved || selfApproved.length === 0) {
+    pass(`pending ${method}: cannot activate its own clinic`);
+  } else {
+    fail(`pending ${method}: SELF-APPROVED ITS CLINIC`, JSON.stringify(selfApproved));
+  }
+
   // E. The harmless field must still be editable (the UI edits the display name).
   const { data: renamed, error: renameError } = await client
     .from('profiles')
@@ -291,12 +317,16 @@ async function pendingPhase() {
   writeState(state);
 
   console.log('\n== Next step (admin, SQL Editor) ==');
-  console.log('Activate both test accounts with:');
+  console.log('Approve both test clinics with:');
+  console.log(`
+update public.clinics
+   set is_active = true
+ where id in ('${emailAccount.clinicId}', '${phoneAccount.clinicId}');
+`);
+  console.log('Optional 7-day subscription for both owners:');
   console.log(`
 update public.profiles
-   set status = 'active',
-       activated_at = coalesce(activated_at, now()),
-       subscription_expires_at = now() + interval '7 days'
+   set subscription_expires_at = now() + interval '7 days'
  where id in ('${emailAccount.userId}', '${phoneAccount.userId}');
 `);
   console.log('Then run: node scripts/verify-accounts.mjs --isolation');
@@ -336,10 +366,18 @@ async function isolationPhase() {
   for (const [name, account] of [['email', a], ['phone', b]]) {
     if (account.profile?.status !== 'active') {
       fail(`${name} test account is active`, `status is "${account.profile?.status}"`);
-      info('Run the UPDATE printed by the pending phase (or the SQL header of 002).');
+      info('Run the clinic approval UPDATE printed by the pending phase.');
       return;
     }
-    pass(`${name} test account is active`);
+    if (account.profile?.clinic?.is_active !== true) {
+      fail(
+        `${name} test clinic is approved`,
+        `clinics.is_active is ${account.profile?.clinic?.is_active} — is 004_clinic_activation.sql applied?`
+      );
+      info('Run the clinic approval UPDATE printed by the pending phase.');
+      return;
+    }
+    pass(`${name} test clinic is approved and the account is active`);
   }
 
   // Each active account may create its own patient.
@@ -444,6 +482,7 @@ update public.profiles
 function derivedAccountState(profile, now = Date.now()) {
   if (!profile) return 'pending';
   if (profile.status === 'suspended') return 'suspended';
+  if (profile.clinic && profile.clinic.is_active === false) return 'pending';
   if (profile.status !== 'active') return 'pending';
   if (
     profile.subscription_expires_at &&
@@ -455,6 +494,7 @@ function derivedAccountState(profile, now = Date.now()) {
 }
 
 async function lockedPhase(expected) {
+  const expectedState = expected === 'clinic' ? 'pending' : expected;
   const state = readState();
   if (!state?.accounts?.email || !state?.accounts?.phone) {
     console.error('No saved test accounts. Run without --isolation first.');
@@ -462,7 +502,7 @@ async function lockedPhase(expected) {
     return;
   }
 
-  console.log(`\n== Locked-account verification (expecting "${expected}") ==\n`);
+  console.log(`\n== Locked-account verification (expecting "${expectedState}") ==\n`);
 
   for (const key of ['email', 'phone']) {
     const account = state.accounts[key];
@@ -482,10 +522,10 @@ async function lockedPhase(expected) {
     pass(`${key} profile is readable while locked (needed by the status screen)`);
 
     const actual = derivedAccountState(profile);
-    if (actual === expected) {
-      pass(`${key} resolves to "${expected}" (status=${profile.status}, expires=${profile.subscription_expires_at})`);
+    if (actual === expectedState) {
+      pass(`${key} resolves to "${expectedState}" (status=${profile.status}, clinic_active=${profile.clinic?.is_active}, expires=${profile.subscription_expires_at})`);
     } else {
-      fail(`${key} resolves to "${expected}"`, `got "${actual}" (status=${profile.status}, expires=${profile.subscription_expires_at})`);
+      fail(`${key} resolves to "${expectedState}"`, `got "${actual}" (status=${profile.status}, clinic_active=${profile.clinic?.is_active}, expires=${profile.subscription_expires_at})`);
     }
 
     // No tenant data, no storage, no writes while locked.
@@ -535,10 +575,28 @@ async function lockedPhase(expected) {
     } else {
       fail(`locked ${key}: SELF-REACTIVATION SUCCEEDED`, JSON.stringify(revived));
     }
+
+    const { data: clinicRevived, error: clinicReviveError } = await client
+      .from('clinics')
+      .update({ is_active: true })
+      .eq('id', profile.clinic_id)
+      .select('id, is_active');
+    if (clinicReviveError || !clinicRevived || clinicRevived.length === 0) {
+      pass(`locked ${key}: cannot activate its own clinic`);
+    } else {
+      fail(`locked ${key}: SELF-APPROVED ITS CLINIC`, JSON.stringify(clinicRevived));
+    }
   }
 
   console.log('\n== Next step ==');
-  if (expected === 'suspended') {
+  if (expected === 'clinic') {
+    console.log('Re-approve both clinics to continue:');
+    console.log(`
+update public.clinics
+   set is_active = true
+ where id in ('${state.accounts.email.clinicId}', '${state.accounts.phone.clinicId}');
+`);
+  } else if (expected === 'suspended') {
     console.log('Expire the subscription for the expired-state test:');
     console.log(`
 update public.profiles
@@ -562,8 +620,8 @@ async function main() {
   const lockedArg = process.argv.find((arg) => arg.startsWith('--locked'));
   if (lockedArg) {
     const expected = lockedArg.includes('=') ? lockedArg.split('=')[1] : '';
-    if (expected !== 'suspended' && expected !== 'expired') {
-      console.error('Use --locked=suspended or --locked=expired.');
+    if (!['suspended', 'expired', 'clinic'].includes(expected)) {
+      console.error('Use --locked=suspended, --locked=expired or --locked=clinic.');
       process.exitCode = 1;
       return;
     }

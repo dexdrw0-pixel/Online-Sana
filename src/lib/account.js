@@ -11,7 +11,7 @@ import { supabase, isSupabaseConfigured } from './supabaseClient';
 import { PHONE_EMAIL_DOMAIN } from './accountConfig';
 
 export const PROFILE_COLUMNS =
-  'id, clinic_id, role, full_name, email, phone, status, activated_at, subscription_expires_at, created_at';
+  'id, clinic_id, role, full_name, email, phone, status, activated_at, subscription_expires_at, created_at, clinic:clinics(is_active)';
 
 function requireClient() {
   if (!isSupabaseConfigured || !supabase) {
@@ -42,9 +42,13 @@ export function phoneAccountEmail(normalizedPhone) {
 }
 
 // Single source of truth for which screen a signed-in account sees.
+//
+// Approval lives on the clinic (clinics.is_active), not on the profile. A
+// profile is only 'suspended' when an individual member is blocked.
 export function accountState(profile) {
   if (!profile) return 'pending';
   if (profile.status === 'suspended') return 'suspended';
+  if (profile.clinic && profile.clinic.is_active === false) return 'pending';
   if (profile.status !== 'active') return 'pending';
   if (
     profile.subscription_expires_at &&
@@ -57,6 +61,7 @@ export function accountState(profile) {
 
 export function isSubscriptionCurrent(profile) {
   if (!profile || profile.status !== 'active') return false;
+  if (profile.clinic && profile.clinic.is_active === false) return false;
   if (!profile.subscription_expires_at) return true;
   return new Date(profile.subscription_expires_at).getTime() > Date.now();
 }

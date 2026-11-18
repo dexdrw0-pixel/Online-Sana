@@ -17,8 +17,7 @@ database-enforced access control. The old license data is intentionally kept.
 | --- | --- |
 | `/login` | Email or phone + password sign-in |
 | `/signup` | Full name, clinic name, email or phone, password + confirmation |
-| `/pending` | "Account pending activation" + **Check again** + **Log out** |
-| `/suspended` | "Account suspended, contact support" + **Check again** + **Log out** |
+| `/pending` | "Account pending activation" + **Check again** + **Log out** || `/suspended` | "Account suspended, contact support" + **Check again** + **Log out** |
 | `/expired` | "Subscription expired, contact support" + **Check again** + **Log out** |
 | `/dashboard`, `/calendar`, … | Existing app, only for `active` accounts |
 
@@ -28,6 +27,18 @@ links go to `/login`; "Get started" goes to `/signup`.
 The sign-in/sign-up screens reuse the existing colours, fonts, cards, buttons
 and motion used by the old activation screen. The three status screens are
 translated in EN/AR/FR and use the same light/dark theme.
+
+### Approval is clinic-level
+
+As of `004_clinic_activation.sql`, every signup creates its clinic with
+`is_active = false`. The owner sees `/pending` until you run
+`update public.clinics set is_active = true where id = '<CLINIC_UUID>'`. That
+single flip approves the whole clinic and promotes its pending profiles to
+`active`. Individual members can still be suspended, and per-account
+subscription expiry still applies.
+
+`accountState()` reads the embedded `clinic.is_active` from the profile query,
+so **Check again** switches from `/pending` to the dashboard without a restart.
 
 ### Account state
 
@@ -78,6 +89,7 @@ translated in EN/AR/FR and use the same light/dark theme.
 | --- | --- |
 | `supabase/migrations/002_accounts.sql` | Profiles, signup trigger, RLS, Storage, admin snippets |
 | `supabase/migrations/003_drop_chat_tables.sql` | Drops the unused `conversations` / `chat_messages` tables |
+| `supabase/migrations/004_clinic_activation.sql` | Moves approval to `clinics.is_active` |
 | `src/lib/accountConfig.js` | `SUPPORT_CONTACT`, `PHONE_EMAIL_DOMAIN` |
 | `src/lib/account.js` | Phone normalisation, signup/signin/reset, profile/status helpers |
 | `src/components/auth/AuthLayout.jsx` | Shared auth shell matching the old activation design |
@@ -111,12 +123,12 @@ translated in EN/AR/FR and use the same light/dark theme.
 
 ---
 
-## 3. Database migrations (`002_accounts.sql`, `003_drop_chat_tables.sql`)
+## 3. Database migrations (`002_accounts.sql`, `003_drop_chat_tables.sql`, `004_clinic_activation.sql`)
 
-Run `002` **after** `001_init.sql`, then `003`, in the Supabase SQL Editor. Do
-not use `supabase db push`. `003` only drops the unused `conversations` and
-`chat_messages` tables (and their trigger function); nothing in the app uses
-them.
+Run `002` **after** `001_init.sql`, then `003`, then `004`, in the Supabase SQL
+Editor. Do not use `supabase db push`. `003` only drops the unused
+`conversations` and `chat_messages` tables (and their trigger function); nothing
+in the app uses them. `004` moves approval to `clinics.is_active`.
 
 ### Schema
 
@@ -130,10 +142,13 @@ them.
 | `full_name` | |
 | `email` | Lower-cased; unique when not null |
 | `phone` | `213XXXXXXXXX`; unique when not null |
-| `status` | `pending` / `active` / `suspended`, default `pending` |
+| `status` | `pending` / `active` / `suspended`, default `pending`; only `suspended` blocks access |
 | `activated_at` | Auto-set on first transition to active |
 | `subscription_expires_at` | Null = no expiry |
 | `created_at` | |
+
+`public.clinics.is_active boolean not null default false` — the approval switch
+added by `004`. New clinics are inactive until you set it to `true`.
 
 Unique indexes: `lower(email)` and `phone`.
 
@@ -173,29 +188,34 @@ delete from public.clinics c
  where c.id = '<ASSISTANT_AUTO_CLINIC_ID>'
    and not exists (select 1 from public.patients p where p.clinic_id = c.id);
 
-update public.profiles
-   set status = 'active',
-       subscription_expires_at = now() + interval '30 days'
- where id = '<ASSISTANT_USER_ID>';
-
 commit;
 ```
 
-Caveats:
+Once the owner's clinic has `is_active = true`, the assistant gets access too
+(approval is clinic-wide). Caveats:
 
 - `role` is **not** enforced by RLS: `staff` can write exactly like `owner`.
-- Each profile has its own `status`/`subscription_expires_at`, so activating or
-  renewing the owner does not activate the assistant.
+- A per-member `status = 'suspended'` or an expired
+  `profiles.subscription_expires_at` still blocks that one person.
 - There is no invite flow, and no in-app way to move an account between clinics.
 
 ### Access helper
 
-`public.is_account_active()` returns true only when:
+Since `004_clinic_activation.sql`, approval lives on the clinic. `public.is_account_active()` returns true only when:
 
 ```sql
-status = 'active'
-and (subscription_expires_at is null or subscription_expires_at > now())
+-- caller's clinic (from clinic_members / current_clinic_id())
+clinics.is_active = true
+-- and the member is not individually suspended
+and profiles.status <> 'suspended'
+-- and the member's subscription is current
+and (profiles.subscription_expires_at is null
+     or profiles.subscription_expires_at > now())
 ```
+
+`profiles.status = 'pending'` no longer blocks: the clinic flag is the
+approval. Activating a clinic promotes its pending profiles to `active` and
+stamps `activated_at` automatically.
 
 ### RLS
 
@@ -208,14 +228,18 @@ with check (clinic_id = public.current_clinic_id() and public.is_account_active(
 
 Covered tables: `patients`, `doctors`, `services`, `appointments`, `payments`,
 `treatment_plans`, `treatment_plan_items`, `treatment_plan_status_history`,
-`patient_notes`, `patient_files`, `inventory_items`, `inventory_transactions`,
-`conversations`, `chat_messages`.
+`patient_notes`, `patient_files`, `inventory_items`, `inventory_transactions`.
 
 Also gated by `is_account_active()`:
 
-- `clinics` select/update
+- `clinics` update (settings changes require an active clinic)
 - `clinic_members` select
 - all four `storage.objects` policies for the private `patient-files` bucket
+
+`clinics` **select** is intentionally looser: `id = current_clinic_id()` without
+the active check, so a pending member can read their own clinic's `is_active`
+and the app can render the correct locked screen. It exposes only their own
+clinic row.
 
 `current_clinic_id()` remains SECURITY DEFINER so RLS can still resolve the
 tenant even though `clinic_members` is gated.
@@ -235,16 +259,18 @@ tenant even though `clinic_members` is gated.
 ### Admin snippets
 
 The complete copy-paste block is at the top of
-`supabase/migrations/002_accounts.sql`:
+`supabase/migrations/004_clinic_activation.sql`:
 
-- list pending accounts
-- activate an account (optionally with a subscription end date)
-- suspend an account
+- list clinics waiting for approval
+- approve a clinic (`update clinics set is_active = true`)
+- lock a clinic again
+- give the owner a subscription end date
+- suspend or restore one member
 - extend a subscription
-- reset to pending
-- delete an account completely
 
-There is no admin panel in the app by design.
+Per-user snippets for the earlier profile-based flow are still in
+`002_accounts.sql`, but approval is now the clinic flag. There is no admin panel
+in the app by design.
 
 ---
 
@@ -306,7 +332,9 @@ dark/light mode) is unchanged.
 - `npm.cmd run build` — successful.
 - `npm.cmd run lint` — no errors (only pre-existing warnings; the new
   `AuthContext` has the same fast-refresh warning as the other contexts).
-- `002_accounts.sql` parsed successfully with `@pgsql/parser` (PostgreSQL 15).
+- `002_accounts.sql`, `003_drop_chat_tables.sql` and
+  `004_clinic_activation.sql` parsed successfully with `@pgsql/parser`
+  (PostgreSQL 15).
 - All three locale JSON files parse and contain the same 61 `auth.*` keys.
 - `node --check scripts/verify-accounts.mjs` — syntax OK.
 - No remaining references to `lib/license`, `readLicense`, `clearLicense`,
@@ -335,6 +363,11 @@ off" setting is in effect.
 These runs covered 14 tenant tables. `003_drop_chat_tables.sql` then removed the
 unused `conversations` / `chat_messages` tables, and the script now checks the
 remaining 12.
+
+Those runs used the profile-based approval from `002`. `004` moved approval to
+`clinics.is_active` and the script now asserts the clinic switch and the
+impossibility of self-approving a clinic; the live re-run after `004` is noted
+at the end of this section.
 
 `node scripts/verify-accounts.mjs --isolation` after the admin activation
 `UPDATE` — **9 passed, 0 failed**:
@@ -369,7 +402,8 @@ locked) is covered above; the screens themselves still deserve one manual look.
 
 ### How to verify after applying 001 and 002
 
-1. Apply `001_init.sql`, then `002_accounts.sql` in the SQL Editor.
+1. Apply `001_init.sql`, `002_accounts.sql`, `003_drop_chat_tables.sql`, then
+   `004_clinic_activation.sql` in the SQL Editor.
 2. Turn off "Confirm email" and review rate limits (section 4).
 3. From the repository root:
 
@@ -379,24 +413,26 @@ locked) is covered above; the screens themselves still deserve one manual look.
 
    This creates one email test account and one phone test account, then asserts
    for both:
-   - the profile is `pending`;
+   - the profile is `pending` and its clinic exists;
+   - the clinic starts with `is_active = false`;
    - every tenant table returns 0 rows or is denied;
    - Storage returns 0 objects or is denied;
    - a tenant insert is denied;
    - `status`, `role`, `clinic_id`, `activated_at` and
      `subscription_expires_at` cannot be self-updated;
+   - the account cannot activate its own clinic;
    - `full_name` can be updated.
 
-   It prints the exact `UPDATE` to activate both test accounts, plus cleanup SQL.
+   It prints the exact `UPDATE` to approve both test clinics, plus cleanup SQL.
 
-4. Run the printed `UPDATE`, then:
+4. Run the printed clinic approval, then:
 
    ```powershell
    node scripts/verify-accounts.mjs --isolation
    ```
 
    This signs both accounts in and asserts:
-   - both are active;
+   - both clinics are approved and both accounts are active;
    - each can insert its own patient;
    - neither can read, update or delete the other clinic's patient;
    - neither can read the other's profile;
@@ -421,11 +457,22 @@ locked) is covered above; the screens themselves still deserve one manual look.
    node scripts/verify-accounts.mjs --locked=expired     # after the expire UPDATE
    ```
 
-   Each asserts the profile resolves to the locked state, the user can still
+   Clinic switch check (the new approval gate):
+
+   ```sql
+   update public.clinics set is_active = false
+    where id in ('<CLINIC_A_UUID>', '<CLINIC_B_UUID>');
+   ```
+
+   ```powershell
+   node scripts/verify-accounts.mjs --locked=clinic      # both go back to pending
+   ```
+
+   Each asserts the account resolves to the locked state, the user can still
    sign in (so the app can show the status screen), every tenant table returns
    0 rows, Storage is empty, writes are denied, and the account cannot
-   reactivate itself. Press **Check again** in the app to confirm the UI shows
-   the locked screen.
+   reactivate itself or its clinic. Press **Check again** in the app to confirm
+   the UI shows the locked screen.
 
 6. Clean up the test accounts with the SQL printed by the script.
 

@@ -17,6 +17,11 @@
 --
 -- ADMIN SNIPPETS (run in the SQL Editor — you are the postgres role)
 --
+--   NOTE: 004_clinic_activation.sql moves approval to clinics.is_active.
+--   To approve a new clinic use: update public.clinics set is_active = true
+--   where id = '<CLINIC_UUID>'; The snippets below remain valid for individual
+--   suspension, subscription expiry and account deletion.
+--
 --   List pending accounts:
 --     select p.id, p.full_name, p.email, p.phone, p.status, p.created_at,
 --            c.name as clinic_name
