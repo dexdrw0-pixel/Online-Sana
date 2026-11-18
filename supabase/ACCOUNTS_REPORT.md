@@ -400,6 +400,11 @@ Not verified automatically: the visual appearance of the pending/suspended/
 expired screens. Their data dependency (own profile being readable while
 locked) is covered above; the screens themselves still deserve one manual look.
 
+Manual end-to-end check (reported after `004`): two separate accounts were
+created end-to-end in the app, and appointments created in the first account
+were not visible in the second. That confirms the clinic isolation in the real
+UI, not just through the script.
+
 ### How to verify after applying 001 and 002
 
 1. Apply `001_init.sql`, `002_accounts.sql`, `003_drop_chat_tables.sql`, then
