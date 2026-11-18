@@ -290,16 +290,36 @@ and one phone account created through the real signup endpoint):
 This was confirmed again after the last signup retry, so the "Confirm email =
 off" setting is in effect.
 
-### Still to run (needs one admin SQL step each)
+`node scripts/verify-accounts.mjs --isolation` after the admin activation
+`UPDATE` — **9 passed, 0 failed**:
 
-These require the SQL printed by the script in the SQL Editor, because the app
-never holds an admin key:
+- both accounts became active;
+- each clinic inserted and read its own patient;
+- clinic B could not read, update or delete clinic A's patient (0 rows / no
+  rows affected);
+- clinic B could not read clinic A's profile;
+- clinic A could still read its own patient (proves the denials above are real
+  isolation, not a blanket failure).
 
-- Live activate → app opens, and live two-clinic isolation
-- Live suspend lockout
-- Live subscription-expiry lockout
+`node scripts/verify-accounts.mjs --locked=suspended` — **14 passed, 0 failed**:
 
-They are not claimed as working until they pass.
+- both accounts could still sign in, so the app can show the status screen;
+- both resolved to the `suspended` state;
+- all 14 tenant tables returned 0 rows and Storage returned 0 objects;
+- tenant inserts were denied;
+- self-reactivation (`status='active'`, clearing the expiry) was rejected.
+
+`node scripts/verify-accounts.mjs --locked=expired` after setting
+`subscription_expires_at` in the past — **14 passed, 0 failed**, with the same
+lockdown plus `status='active'` + past expiry correctly mapping to `expired`.
+
+`accountState()` from `src/lib/account.js` was also exercised directly against
+8 fixtures (no profile, pending, suspended, active with null/future expiry,
+active with past/exact-now expiry) — **8/8** mapped to the expected screens.
+
+Not verified automatically: the visual appearance of the pending/suspended/
+expired screens. Their data dependency (own profile being readable while
+locked) is covered above; the screens themselves still deserve one manual look.
 
 ### How to verify after applying 001 and 002
 
