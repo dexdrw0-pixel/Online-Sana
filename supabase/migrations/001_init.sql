@@ -163,6 +163,7 @@ create table if not exists public.appointments (
     reminder_sent     boolean not null default false,
     completed_at      timestamptz,
     canceled_at       timestamptz,
+    unique (id, clinic_id),
     constraint appointments_patient_clinic_fkey
         foreign key (patient_id, clinic_id)
         references public.patients(id, clinic_id) on delete set null (patient_id),
@@ -170,6 +171,23 @@ create table if not exists public.appointments (
         foreign key (doctor_id, clinic_id)
         references public.doctors(id, clinic_id) on delete set null (doctor_id)
 );
+
+-- Idempotent repair: an earlier revision of this file created `appointments`
+-- without the (id, clinic_id) key that composite FKs need. `create table if
+-- not exists` does not add constraints to an existing table, so add it here.
+do $$
+begin
+    if not exists (
+        select 1
+        from pg_constraint
+        where conrelid = 'public.appointments'::regclass
+          and conname = 'appointments_id_clinic_key'
+    ) then
+        alter table public.appointments
+            add constraint appointments_id_clinic_key unique (id, clinic_id);
+    end if;
+end
+$$;
 
 create unique index if not exists appointments_booked_slot_uniq
     on public.appointments (clinic_id, doctor_id, appointment_date, appointment_time)
