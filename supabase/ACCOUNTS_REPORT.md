@@ -111,10 +111,12 @@ translated in EN/AR/FR and use the same light/dark theme.
 
 ---
 
-## 3. Database migration (`002_accounts.sql`)
+## 3. Database migrations (`002_accounts.sql`, `003_drop_chat_tables.sql`)
 
-Run it **after** `001_init.sql`, in the Supabase SQL Editor. Do not use
-`supabase db push`.
+Run `002` **after** `001_init.sql`, then `003`, in the Supabase SQL Editor. Do
+not use `supabase db push`. `003` only drops the unused `conversations` and
+`chat_messages` tables (and their trigger function); nothing in the app uses
+them.
 
 ### Schema
 
@@ -146,6 +148,45 @@ Unique indexes: `lower(email)` and `phone`.
 
 The client passes only `full_name`, `clinic_name` and the normalised phone in
 signup metadata. It cannot choose `status`, `role` or `clinic_id`.
+
+### Two accounts on one clinic (manual, no UI)
+
+Every signup creates a **new** clinic, so two accounts are two clinics by
+default. The tenant gate is `clinic_members` (via `current_clinic_id()`), so
+moving an assistant onto the owner's clinic gives them the same patients,
+appointments and files:
+
+```sql
+begin;
+
+update public.clinic_members
+   set clinic_id = '<OWNER_CLINIC_ID>', role = 'staff', is_active = true
+ where user_id = '<ASSISTANT_USER_ID>';
+
+update public.profiles
+   set clinic_id = '<OWNER_CLINIC_ID>', role = 'staff'
+ where id = '<ASSISTANT_USER_ID>';
+
+-- Remove the empty clinic auto-created at their signup. Must run after the
+-- updates above, otherwise the cascade deletes the assistant's profile.
+delete from public.clinics c
+ where c.id = '<ASSISTANT_AUTO_CLINIC_ID>'
+   and not exists (select 1 from public.patients p where p.clinic_id = c.id);
+
+update public.profiles
+   set status = 'active',
+       subscription_expires_at = now() + interval '30 days'
+ where id = '<ASSISTANT_USER_ID>';
+
+commit;
+```
+
+Caveats:
+
+- `role` is **not** enforced by RLS: `staff` can write exactly like `owner`.
+- Each profile has its own `status`/`subscription_expires_at`, so activating or
+  renewing the owner does not activate the assistant.
+- There is no invite flow, and no in-app way to move an account between clinics.
 
 ### Access helper
 
