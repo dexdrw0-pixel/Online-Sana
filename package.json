@@ -23,6 +23,7 @@
     "appId": "com.sana.clinicdashboard",
     "productName": "Sana Clinic Dashboard",
     "npmRebuild": false,
+    "electronDist": "node_modules/electron/dist",
     "asarUnpack": [
       "**/node_modules/better-sqlite3/**"
     ],
