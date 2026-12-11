@@ -1,10 +1,11 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { motion } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
 import { useLocation } from 'react-router-dom';
 import { Phone, Calendar, Clock, Activity, Stethoscope, Wallet } from 'lucide-react';
 import { fetchAppointments, onPaymentsChanged } from '../api';
 import { sortByNearestAppointment } from '../utils/sort';
+import { getAppointmentFetchRange } from '../utils/dates';
 import { getPatientAvatar } from '../utils/patientAvatars';
 import { formatCurrency } from '../utils/formatCurrency';
 import { getDoctorForAppointment } from '../data/doctorsData';
@@ -14,6 +15,7 @@ import DatePicker from '../components/DatePicker';
 import EmptyState from '../components/EmptyState';
 import StatusBadge from '../components/StatusBadge';
 import { staggerContainer, cardItem, useReducedMotion } from '../lib/motion';
+import { balanceTextClass } from '../lib/balanceColor';
 
 export default function Appointments() {
   const { t } = useTranslation();
@@ -27,16 +29,37 @@ export default function Appointments() {
   const [sortOrder, setSortOrder] = useState(navState.sort || 'nearest');
   const [selectedAppt, setSelectedAppt] = useState(null);
   const reduced = useReducedMotion();
+  const [fetchRange, setFetchRange] = useState(() => getAppointmentFetchRange());
+  const fetchRangeRef = useRef(fetchRange);
 
-  const reload = () => {
+  const reload = useCallback(() => {
     setLoading(true);
-    fetchAppointments('2024-01-01', '2027-12-31')
+    const { start, end } = fetchRangeRef.current;
+    fetchAppointments(start, end)
       .then(data => setAppointments(Array.isArray(data) ? data : []))
       .catch(() => setAppointments([]))
       .finally(() => setLoading(false));
-  };
+  }, []);
 
-  useEffect(() => { reload(); }, []);
+  useEffect(() => {
+    fetchRangeRef.current = fetchRange;
+    reload();
+  }, [fetchRange, reload]);
+
+  // A manually picked date outside the rolling window widens the fetch instead
+  // of silently showing an empty list.
+  useEffect(() => {
+    const key = dateFilter;
+    if (!key) return;
+    const current = fetchRangeRef.current;
+    if (key >= current.start && key <= current.end) return;
+    const next = {
+      start: key < current.start ? key : current.start,
+      end: key > current.end ? key : current.end,
+    };
+    fetchRangeRef.current = next;
+    setFetchRange(next);
+  }, [dateFilter]);
 
   useEffect(() => {
     const off = onPaymentsChanged(() => { reload(); });
@@ -220,8 +243,8 @@ export default function Appointments() {
                       </td>
                       <td className={`px-5 py-3.5 text-right`}>
                         <div className="flex items-center justify-end gap-2">
-                          <Wallet className={`w-4 h-4 shrink-0 ${balance > 0 ? 'text-[#E8604C]' : 'text-green-600 dark:text-green-400'}`} />
-                          <span className={`text-sm font-medium ${balance > 0 ? 'text-[#E8604C]' : 'text-green-700 dark:text-green-400'}`}>
+                          <Wallet className={`w-4 h-4 shrink-0 ${balanceTextClass(appt.price || 0, balance)}`} />
+                          <span className={`text-sm font-medium ${balanceTextClass(appt.price || 0, balance)}`}>
                             {formatCurrency(balance, 2)}
                           </span>
                         </div>

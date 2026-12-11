@@ -42,6 +42,9 @@ export function clinicCurrency(clinic) {
   return clinic?.currency || 'DZD';
 }
 
+// Shared pure money rule (also used by the Node smoke tests).
+export { normalizeItemPrice } from './planningMoney.js';
+
 // Money for a treatment plan object (server returns total/paid/remaining when
 // available; otherwise derive from items/payments arrays).
 export function planMoney(plan) {

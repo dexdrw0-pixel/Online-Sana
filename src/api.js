@@ -346,14 +346,13 @@ export async function deletePatientFile(fileId) {
 
 // ─── Appointments (update) ──────────────────────────────────────────────────
 
-export async function updateAppointment({ p_appointment_id, p_date, p_time, p_doctor_id, p_service, p_price, p_amount_paid, p_status, p_duration }) {
+export async function updateAppointment({ p_appointment_id, p_date, p_time, p_doctor_id, p_service, p_price, p_status, p_duration }) {
   const body = {};
   if (p_date !== undefined) body.p_date = p_date;
   if (p_time !== undefined) body.p_time = p_time;
   if (p_doctor_id !== undefined) body.p_doctor_id = p_doctor_id;
   if (p_service !== undefined) body.p_service = p_service;
   if (p_price !== undefined) body.p_price = p_price;
-  if (p_amount_paid !== undefined) body.p_amount_paid = p_amount_paid;
   if (p_status !== undefined) body.p_status = p_status;
   if (p_duration !== undefined) body.p_duration = p_duration;
   if (Object.keys(body).length === 0) return;
@@ -404,10 +403,11 @@ export function emitDataChanged() {
   }
 }
 
-export async function fetchPayments({ owner_type, owner_id, patient_id } = {}) {
+export async function fetchPayments({ owner_type, owner_id, patient_id, show_voided } = {}) {
   const params = new URLSearchParams();
   if (owner_type && owner_id) { params.set('owner_type', owner_type); params.set('owner_id', owner_id); }
   if (patient_id) params.set('patient_id', patient_id);
+  if (show_voided) params.set('show_voided', 'true');
   const qs = params.toString() ? `?${params.toString()}` : '';
   try {
     return (await apiFetch(`/payments${qs}`)) || [];
@@ -437,9 +437,10 @@ export async function updatePayment(paymentId, { amount, method, note, paid_at }
   if (method !== undefined) body.method = method;
   if (note !== undefined) body.note = note;
   if (paid_at !== undefined) body.paid_at = paid_at;
-  if (Object.keys(body).length === 0) return;
-  await apiFetch(`/payments/${paymentId}`, { method: 'PATCH', body });
+  if (Object.keys(body).length === 0) return null;
+  const data = await apiFetch(`/payments/${paymentId}`, { method: 'PATCH', body });
   emitDataChanged();
+  return data;
 }
 
 // ─── Availability & occupancy ─────────────────────────────────────────────

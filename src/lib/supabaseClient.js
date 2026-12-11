@@ -1,7 +1,7 @@
 // Single Supabase client for the cloud build.
 //
 // The whole application data layer now goes through this client. Only the
-// project URL and the *publishable/anon* key are used — never a service_role
+// project URL and the *publishable/anon* key are used — never a service-role
 // key, which must never be shipped to a renderer.
 //
 // Required Vite env vars:

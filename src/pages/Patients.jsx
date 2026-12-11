@@ -3,7 +3,7 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
 import { Phone, Wallet } from 'lucide-react';
-import { fetchAppointments, fetchPatients, cancelAppointment, personKey, onPaymentsChanged } from '../api';
+import { fetchPatients, cancelAppointment, personKey, onPaymentsChanged } from '../api';
 import { getPatientAvatar } from '../utils/patientAvatars';
 import { formatCurrency } from '../utils/formatCurrency';
 import { getDoctors } from '../data/doctorsData';
@@ -16,7 +16,11 @@ import EmptyState from '../components/EmptyState';
 import { useAuth } from '../context/AuthContext';
 import { useClinicStats } from '../context/StatsContext';
 import { todayLocal } from '../utils/dates';
-import { outstandingTotal, outstandingOf } from '../lib/statsRules';
+import {
+  expectedRevenueOf, outstandingTotal, outstandingOf,
+  planCountsAsRevenue, planOutstandingOf, planTotalOf,
+} from '../lib/statsRules';
+import { balanceTextClass } from '../lib/balanceColor';
 import toast from 'react-hot-toast';
 import { staggerContainer, cardItem, useReducedMotion } from '../lib/motion';
 
@@ -39,7 +43,7 @@ export default function Patients() {
   // Appointments come from the shared provider, so balances here refresh on the
   // same 20s/focus/local-write cycle as every other screen — a payment taken
   // on another device shows up without a manual reload.
-  const { appointments, reload: reloadAppointments } = useClinicStats();
+  const { appointments, plans, reload: reloadAppointments } = useClinicStats();
   const [patients, setPatients] = useState([]);
   const [loadingPatients, setLoadingPatients] = useState(true);
   const [search, setSearch] = useState('');
@@ -99,9 +103,28 @@ export default function Patients() {
       const matchesDoctor = !doctorFilter || appt.doctor === doctorFilter;
       return matchesSearch && matchesStatus && matchesDateFrom && matchesDateTo && matchesService && matchesDoctor;
     });
-  }, [appointments, search, statusFilter, dateFrom, dateTo, serviceFilters]);
+  }, [appointments, search, statusFilter, dateFrom, dateTo, serviceFilters, doctorFilter]);
 
   const hasActiveFilters = Boolean(search || statusFilter || dateFrom || dateTo || serviceFilters.length > 0 || doctorFilter);
+
+  // Plan balances live in the same shared provider as appointments, so a void
+  // invalidates both with one reload and one money rule.
+  const planMoneyByPerson = useMemo(() => {
+    const map = new Map();
+    for (const plan of plans || []) {
+      // Cancelled work is never billable, so it must not create a green 0 or
+      // inflate the patient's total either.
+      if (!planCountsAsRevenue(plan?.status || 'In Progress')) continue;
+      const patient = patients.find(p => p.id === plan.patient_id);
+      if (!patient) continue;
+      const key = personKey(patient);
+      const current = map.get(key) || { total: 0, balance: 0 };
+      current.total += planTotalOf(plan);
+      current.balance += planOutstandingOf(plan);
+      map.set(key, current);
+    }
+    return map;
+  }, [plans, patients]);
 
   const groups = useMemo(() => {
     const byPerson = new Map();
@@ -112,12 +135,15 @@ export default function Patients() {
     }
     const list = [];
     for (const appts of byPerson.values()) {
+      const key = personKey(appts[0]);
+      const planMoney = planMoneyByPerson.get(key) || { total: 0, balance: 0 };
       list.push({
         name: appts[0].name || 'Unknown',
         phone_number: appts[0].phone_number || '',
         appointments: appts,
         representative: pickRepresentative(appts),
-        balance: outstandingTotal(appts),
+        total: (appts || []).reduce((sum, appt) => sum + expectedRevenueOf(appt), 0) + planMoney.total,
+        balance: outstandingTotal(appts) + planMoney.balance,
       });
     }
     list.sort((a, b) => {
@@ -131,6 +157,7 @@ export default function Patients() {
         const key = personKey(p);
         if (coveredKeys.has(key)) continue;
         coveredKeys.add(key);
+        const planMoney = planMoneyByPerson.get(key) || { total: 0, balance: 0 };
         list.push({
           name: p.name || 'Unknown',
           phone_number: p.phone_number || '',
@@ -146,12 +173,13 @@ export default function Patients() {
             status: '',
             service_requested: '',
           },
-          balance: 0,
+          total: planMoney.total,
+          balance: planMoney.balance,
         });
       }
     }
     return list;
-  }, [filtered, sortOrder, patients, hasActiveFilters, clinicId]);
+  }, [filtered, sortOrder, patients, hasActiveFilters, clinicId, planMoneyByPerson]);
 
   const clearFilters = useCallback(() => {
     setStatusFilter('');
@@ -300,7 +328,7 @@ export default function Patients() {
           className="px-4 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-[#1A2235] focus:ring-2 focus:ring-[#4CD964]/30 outline-none text-sm text-gray-800 dark:text-gray-100"
         >
           <option value="">{t('calendar.allDoctors')}</option>
-          {getDoctors().filter(d => d.active !== false).map(d => (
+          {getDoctors().filter(d => d.is_active !== false).map(d => (
             <option key={d.id} value={d.id}>{d.name}</option>
           ))}
         </select>
@@ -414,8 +442,8 @@ export default function Patients() {
                       </td>
                       <td className="px-5 py-3.5 text-right">
                         <div className="flex items-center justify-end gap-2">
-                          <Wallet className={`w-4 h-4 shrink-0 ${balance > 0 ? 'text-[#E8604C]' : 'text-green-600 dark:text-green-400'}`} />
-                          <span className={`text-sm font-medium ${balance > 0 ? 'text-[#E8604C]' : 'text-green-700 dark:text-green-400'}`}>
+                          <Wallet className={`w-4 h-4 shrink-0 ${balanceTextClass(group.total, balance)}`} />
+                          <span className={`text-sm font-medium ${balanceTextClass(group.total, balance)}`}>
                             {formatCurrency(balance, 2)}
                           </span>
                         </div>

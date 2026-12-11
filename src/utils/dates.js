@@ -103,6 +103,25 @@ export function getDayRange(reference) {
 }
 
 /**
+ * Default appointment fetch window: one year behind and two years ahead of the
+ * reference date, centred on the LOCAL calendar day. Callers looking further
+ * away can pass larger year counts to load a wider range on demand.
+ */
+export function getAppointmentFetchRange(reference, { pastYears = 1, futureYears = 2 } = {}) {
+  const today = getToday(reference);
+  const start = new Date(today.getFullYear() - pastYears, today.getMonth(), today.getDate());
+  const end = new Date(today.getFullYear() + futureYears, today.getMonth(), today.getDate());
+  return { start: dateKey(start), end: dateKey(end) };
+}
+
+/** True when an inclusive date key falls inside a { start, end } range. */
+export function rangeContains(range, value) {
+  const key = dateKey(value);
+  if (!range?.start || !range?.end || !key) return false;
+  return key >= range.start && key <= range.end;
+}
+
+/**
  * The equivalent range immediately BEFORE `range`, used for the
  * "vs last period" deltas. A week shifts by 7 days, a month by one calendar
  * month, a day by 1 day.

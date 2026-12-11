@@ -2,7 +2,13 @@ import { createContext, useContext, useState, useCallback, useEffect, useRef } f
 import { apiFetch, setToken, clearToken } from '../lib/apiClient';
 import { supabase, isSupabaseConfigured } from '../lib/supabaseClient';
 import { invalidateContextCache } from '../lib/cloudApi';
-import { fetchProfile, fetchProfileWithRetry, accountState } from '../lib/account';
+import {
+  fetchProfile,
+  fetchProfileWithRetry,
+  accountState,
+  isRetryableAuthError,
+  isDefinitiveAuthError,
+} from '../lib/account';
 
 const AuthContext = createContext(null);
 
@@ -23,8 +29,16 @@ export function AuthProvider({ children }) {
 
   const mountedRef = useRef(true);
   const loadSeq = useRef(0);
+  // Mirrors of the last known-good values, so a transient refetch can restore
+  // them without waiting for React state to settle.
+  const profileRef = useRef(null);
+  const clinicRef = useRef(null);
+  const clinicIdRef = useRef(null);
 
   const clearAccount = useCallback(() => {
+    profileRef.current = null;
+    clinicRef.current = null;
+    clinicIdRef.current = null;
     setProfile(null);
     setAccountStatus('signedOut');
     setClinic(null);
@@ -48,20 +62,27 @@ export function AuthProvider({ children }) {
       if (session.access_token) setToken(session.access_token);
       setUser(session.user);
 
-      let nextProfile = null;
+      // Start from the last known profile. Only a successful read replaces it.
+      let nextProfile = profileRef.current;
       try {
         nextProfile = retryProfile
           ? await fetchProfileWithRetry(session.user.id)
           : await fetchProfile(session.user.id);
-      } catch {
-        // A transient profile read failure must not pretend the account is
-        // approved. Keep the session and let the user retry from the screen.
-        nextProfile = null;
+      } catch (err) {
+        if (isDefinitiveAuthError(err)) {
+          clearToken();
+          invalidateContextCache();
+          clearAccount();
+          return 'signedOut';
+        }
+        // Network errors and 5xx are retryable: fall back to the last good
+        // profile instead of downgrading the account or ending the session.
       }
 
       if (!mountedRef.current || seq !== loadSeq.current) return accountState(nextProfile);
 
       const status = accountState(nextProfile);
+      profileRef.current = nextProfile;
       setProfile(nextProfile);
       setAccountStatus(status);
 
@@ -69,16 +90,25 @@ export function AuthProvider({ children }) {
         try {
           const data = await apiFetch('/auth/me', { timeoutMs: 15000 });
           if (!mountedRef.current || seq !== loadSeq.current) return status;
-          setClinic(data?.clinic || null);
-          setClinicId(data?.clinic?.id || null);
-        } catch {
+          const nextClinic = data?.clinic || null;
+          clinicRef.current = nextClinic;
+          clinicIdRef.current = nextClinic?.id || null;
+          setClinic(nextClinic);
+          setClinicId(nextClinic?.id || null);
+        } catch (err) {
           if (!mountedRef.current || seq !== loadSeq.current) return status;
-          // Keep the active state: the guard shows a retry screen rather than
-          // bouncing to login on a transient network failure.
-          setClinic(null);
-          setClinicId(null);
+          if (isDefinitiveAuthError(err)) {
+            clearToken();
+            invalidateContextCache();
+            clearAccount();
+            return 'signedOut';
+          }
+          // Transient failure: keep the last known clinic context. The guard
+          // shows a retry screen rather than bouncing to login.
         }
       } else {
+        clinicRef.current = null;
+        clinicIdRef.current = null;
         setClinic(null);
         setClinicId(null);
       }
@@ -105,12 +135,13 @@ export function AuthProvider({ children }) {
       try {
         const { data } = await supabase.auth.getSession();
         await applySession(data?.session);
-      } catch {
-        // Network failure during boot: if a local marker exists, treat it as
-        // "signed out but retryable" rather than crashing.
-        if (mountedRef.current) {
+      } catch (err) {
+        // A failed getSession() must not log the user out. Keep the last known
+        // session/profile and let a later auth event or manual retry resolve it.
+        if (isDefinitiveAuthError(err) && !isRetryableAuthError(err)) {
           clearToken();
-          setAccountStatus('signedOut');
+          invalidateContextCache();
+          if (mountedRef.current) clearAccount();
         }
       } finally {
         if (mountedRef.current) setInitializing(false);
@@ -156,6 +187,28 @@ export function AuthProvider({ children }) {
     }
   }, [applySession, clearAccount, profile]);
 
+  // Settings writes clinic scheduling/branding fields that cloudApi caches for
+  // planning. Invalidate that cache and re-read /auth/me so the rest of the app
+  // sees the saved values immediately. On a transient failure keep the last
+  // known clinic instead of blanking it.
+  const refreshClinic = useCallback(async () => {
+    if (!clinicIdRef.current || !isSupabaseConfigured || !supabase) return clinicRef.current;
+    try {
+      invalidateContextCache();
+      const data = await apiFetch('/auth/me', { timeoutMs: 15000 });
+      const nextClinic = data?.clinic || null;
+      clinicRef.current = nextClinic;
+      clinicIdRef.current = nextClinic?.id || null;
+      if (mountedRef.current) {
+        setClinic(nextClinic);
+        setClinicId(nextClinic?.id || null);
+      }
+      return nextClinic;
+    } catch {
+      return clinicRef.current;
+    }
+  }, []);
+
   const logout = useCallback(async () => {
     try {
       if (isSupabaseConfigured && supabase) {
@@ -180,6 +233,7 @@ export function AuthProvider({ children }) {
         isAuthenticated: accountStatus === 'active',
         initializing,
         refreshAccount,
+        refreshClinic,
         logout,
       }}
     >

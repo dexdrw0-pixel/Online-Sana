@@ -819,7 +819,9 @@
     "excludedNote": "Exclu des totaux",
     "overpayConfirm": "Cela dépasse le solde restant de {{amount}}. Enregistrer quand même ?",
     "editTitle": "Modifier le paiement",
-    "updated": "Paiement mis à jour"
+    "updated": "Paiement mis à jour",
+    "showVoided": "Afficher les paiements annulés",
+    "ledgerOnly": "Issu du grand livre — utilisez « Enregistrer » pour le modifier."
   },
   "plans": {
     "title": "Plans de traitement",
@@ -853,6 +855,38 @@
     "notes": "Notes",
     "approvedBy": "Approuvé par",
     "price": "Prix"
+  },
+  "passwordChange": {
+    "title": "Modifier le mot de passe",
+    "description": "Vérifiez votre mot de passe actuel, puis choisissez-en un nouveau.",
+    "currentPassword": "Mot de passe actuel",
+    "currentPlaceholder": "Mot de passe actuel",
+    "newPassword": "Nouveau mot de passe",
+    "newPlaceholder": "Au moins 8 caractères",
+    "confirmNewPassword": "Confirmer le nouveau mot de passe",
+    "confirmPlaceholder": "Répétez le nouveau mot de passe",
+    "submit": "Mettre à jour le mot de passe",
+    "updating": "Mise à jour...",
+    "success": "Mot de passe mis à jour.",
+    "setPassword": "Définir le mot de passe",
+    "gateTitle": "Définir un nouveau mot de passe",
+    "gateSubtitle": "Obligatoire pour continuer",
+    "gateDescription": "Un administrateur a réinitialisé votre mot de passe. Choisissez-en un nouveau pour continuer.",
+    "errors": {
+      "currentRequired": "Saisissez votre mot de passe actuel.",
+      "newRequired": "Saisissez un nouveau mot de passe.",
+      "tooShort": "Le nouveau mot de passe doit contenir au moins 8 caractères.",
+      "sameAsCurrent": "Le nouveau mot de passe doit être différent du mot de passe actuel.",
+      "confirmRequired": "Confirmez le nouveau mot de passe.",
+      "mismatch": "Les nouveaux mots de passe ne correspondent pas.",
+      "invalidCurrent": "Le mot de passe actuel est incorrect.",
+      "weak": "Ce mot de passe est trop faible. Choisissez-en un plus long.",
+      "rateLimited": "Trop de tentatives. Patientez un instant puis réessayez.",
+      "network": "Impossible de joindre le serveur. Vérifiez votre connexion puis réessayez.",
+      "generic": "Impossible de mettre à jour le mot de passe. Veuillez réessayer.",
+      "notConfigured": "Sana Cloud n’est pas configuré. Contactez votre administrateur.",
+      "invalidPhone": "Le numéro de téléphone du compte est manquant ou invalide. Contactez le support."
+    }
   },
   "auth": {
     "brandTagline": "Le système d'exploitation serein de votre clinique.",

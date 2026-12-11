@@ -84,6 +84,7 @@ Electron dev mode: `npm run electron:dev` (Vite + external API server + Electron
 | `00001_init.sql` | Full baseline: `app_users`, 12 business tables, PK/FK/constraints, indexes, triggers, `book_appointment` RPC. |
 | `00002_local_auth.sql` | `sessions` table (opaque bearer tokens). |
 | `00008_license_activations.sql` | Hosted Supabase license project only: activation limits, `license_activations` ledger, and limit-aware activation/status RPCs. Run manually in the Supabase SQL Editor; it is not applied to the local SQLite schema. |
+| `009_must_change_password.sql` | Sana Cloud only: adds `profiles.must_change_password`, protects it from direct user updates and adds the narrow self-clear RPC used after a password change. |
 
 Manual license support operations (free one machine, free all machines, raise
 the limit) live in `supabase/license_activation_reset.sql`.
@@ -105,6 +106,20 @@ and are superseded by `00001_init.sql`.
   signature exists locally.
 - Supabase **Auth / Storage / webhooks / edge functions** — all replaced by the
   local server.
+
+## Cloud admin password reset
+
+After applying `supabase/migrations/009_must_change_password.sql`, an administrator can reset a cloud account with:
+
+```powershell
+$env:SUPABASE_URL = "https://<project>.supabase.co"
+$env:SUPABASE_SERVICE_ROLE_KEY = "<service-role key supplied by the administrator>"
+node scripts/admin-reset-password.mjs 0555123456
+```
+
+The script reads those two variables from the current environment only (it never reads `.env`), asks for a typed `RESET` confirmation showing the clinic name and phone, generates a strong temporary password, applies it, marks the profile `must_change_password = true`, signs out every session, prints the temporary password once, and appends a password-free line to the git-ignored `scripts/.admin-actions.log`. Never paste the service-role key into source, `src/`, or a tracked file.
+
+`node scripts/verify-accounts.mjs --reset` verifies the reset flow in two runs: first it creates two dummy accounts and prints activation/admin commands; after activation and an admin reset, re-run it and enter the temporary password when prompted. It checks that the old password fails, the temporary password works, the flag is true, and a normal user cannot set the flag on another profile.
 
 ## Notes
 

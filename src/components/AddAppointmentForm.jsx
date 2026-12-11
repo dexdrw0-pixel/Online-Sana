@@ -16,7 +16,7 @@ import { modalBackdrop, modalContent, useReducedMotion } from '../lib/motion';
 export default function AddAppointmentForm({ onClose, onSuccess, prefill, defaultDuration, existingPatient, onBackToPicker }) {
   const { t } = useTranslation();
   const { clinicId } = useAuth();
-  const doctors = getDoctors().filter(d => d.active !== false);
+  const doctors = getDoctors().filter(d => d.is_active !== false);
   const services = getServices();
 
   const [formErrors, setFormErrors] = useState({});

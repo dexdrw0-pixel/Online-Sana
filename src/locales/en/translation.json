@@ -819,7 +819,9 @@
     "excludedNote": "Excluded from totals",
     "overpayConfirm": "This exceeds the remaining balance by {{amount}}. Record anyway?",
     "editTitle": "Edit payment",
-    "updated": "Payment updated"
+    "updated": "Payment updated",
+    "showVoided": "Show voided",
+    "ledgerOnly": "From payment ledger — use Record payment to change it."
   },
   "plans": {
     "title": "Treatment Plans",
@@ -853,6 +855,38 @@
     "notes": "Notes",
     "approvedBy": "Approved",
     "price": "Price"
+  },
+  "passwordChange": {
+    "title": "Change password",
+    "description": "Verify your current password, then choose a new one.",
+    "currentPassword": "Current password",
+    "currentPlaceholder": "Current password",
+    "newPassword": "New password",
+    "newPlaceholder": "At least 8 characters",
+    "confirmNewPassword": "Confirm new password",
+    "confirmPlaceholder": "Repeat the new password",
+    "submit": "Update password",
+    "updating": "Updating...",
+    "success": "Password updated.",
+    "setPassword": "Set password",
+    "gateTitle": "Set a new password",
+    "gateSubtitle": "Required before you can continue",
+    "gateDescription": "An administrator reset your password. Choose a new one to continue.",
+    "errors": {
+      "currentRequired": "Enter your current password.",
+      "newRequired": "Enter a new password.",
+      "tooShort": "The new password must be at least 8 characters.",
+      "sameAsCurrent": "The new password must be different from the current password.",
+      "confirmRequired": "Confirm the new password.",
+      "mismatch": "The new passwords do not match.",
+      "invalidCurrent": "The current password is incorrect.",
+      "weak": "That password is too weak. Choose a longer one.",
+      "rateLimited": "Too many attempts. Please wait a moment and try again.",
+      "network": "Could not reach the server. Check your connection and try again.",
+      "generic": "Could not update the password. Please try again.",
+      "notConfigured": "Sana Cloud is not configured. Contact your administrator.",
+      "invalidPhone": "The account phone number is missing or invalid. Contact support."
+    }
   },
   "auth": {
     "brandTagline": "The calm operating system for your clinic.",

@@ -4,6 +4,10 @@ import {
   scheduleDays, workingWindow, windowBounds, crossesMidnight, isWorkingDate,
   scheduleSummary, hhmmFromMinutes, minutesOf,
 } from '../src/lib/workingHours.js';
+import { normalizeItemPrice } from '../src/lib/planningMoney.js';
+import { buildPlanPdfHtml } from '../src/lib/buildPlanPdfHtml.js';
+import { balanceTone } from '../src/lib/statsRules.js';
+import { planPayableState } from '../src/lib/payables.js';
 
 let passed = 0;
 const check = (label, fn) => { fn(); passed++; console.log('  ok', label); };
@@ -114,6 +118,94 @@ check('hhmmFromMinutes wraps overnight values', () => {
   assert.equal(hhmmFromMinutes(1800), '06:00');
   assert.equal(hhmmFromMinutes(1320), '22:00');
   assert.equal(hhmmFromMinutes(510), '08:30');
+});
+
+check('normalizeItemPrice rejects blank/negative/NaN and rounds to cents', () => {
+  assert.equal(normalizeItemPrice(''), 0);
+  assert.equal(normalizeItemPrice(null), 0);
+  assert.equal(normalizeItemPrice(-10), 0);
+  assert.equal(normalizeItemPrice('not-a-number'), 0);
+  assert.equal(normalizeItemPrice('1,5'), 1.5);
+  assert.equal(normalizeItemPrice('1005'), 1005);
+  assert.equal(normalizeItemPrice('12.345'), 12.35);
+});
+
+check('plan PDF renders item prices, total, paid and remaining', () => {
+  const html = buildPlanPdfHtml({
+    plan: { id: 'plan-123', patient_name: 'Test Patient', status: 'Approved', diagnosis: 'Checkup' },
+    items: [
+      { description: 'Cleaning', unit_price: 1500.5 },
+      { description: 'Filling', unit_price: 200 },
+    ],
+    payments: [{ amount: 1000.5, method: 'cash', note: 'Deposit', paid_at: '2026-11-01T10:00:00Z' }],
+    history: [],
+    clinic: { name: 'Sana Clinic' },
+    currency: 'DZD',
+    locale: 'en',
+    t: (_key, fallback) => fallback,
+  });
+  assert.match(html, /Cleaning/);
+  assert.match(html, /Filling/);
+  assert.match(html, /1,500\.50 DZD/);
+  assert.match(html, /200\.00 DZD/);
+  assert.match(html, /1,700\.50 DZD/);
+  assert.match(html, /1,000\.50 DZD/);
+  assert.match(html, /700\.00 DZD/);
+});
+
+// =============================================================================
+// Treatment-plan payment lifecycle — the same void rule as the patient profile.
+// =============================================================================
+const voidedPlanPayment = (ownerId, amount) => ({
+  owner_type: 'treatment_plan',
+  owner_id: ownerId,
+  amount,
+  method: 'cash',
+  voided_at: '2026-11-24T09:00:00Z',
+});
+const activePlanPayment = (ownerId, amount) => ({
+  ...voidedPlanPayment(ownerId, amount),
+  voided_at: null,
+});
+
+check('a plan payment that is voided returns the plan to its full outstanding balance', () => {
+  const plan = { id: 'plan-full-void', status: 'In Progress', total: 1700, paid: 1700, remaining: 0 };
+  const state = planPayableState(plan, [voidedPlanPayment('plan-full-void', 1700)]);
+  assert.equal(state.total, 1700);
+  assert.equal(state.paid, 0, 'the stale paid mirror is ignored when the ledger is available');
+  assert.equal(state.remaining, 1700);
+  assert.equal(state.payable, true);
+  assert.equal(state.reason, null);
+  assert.equal(balanceTone(state.total, state.remaining), 'orange');
+});
+
+check('a partial plan payment that is voided returns the plan to its full outstanding balance', () => {
+  const plan = { id: 'plan-partial-void', status: 'Completed', total: 1700, paid: 500, remaining: 1200 };
+  const state = planPayableState(plan, [voidedPlanPayment('plan-partial-void', 500)]);
+  assert.equal(state.paid, 0);
+  assert.equal(state.remaining, 1700);
+  assert.equal(state.payable, true);
+  assert.equal(balanceTone(state.total, state.remaining), 'orange');
+});
+
+check('a voided plan payment followed by a new payment is genuinely settled', () => {
+  const plan = { id: 'plan-repay', status: 'In Progress', total: 1700, paid: 0, remaining: 1700 };
+  const ledger = [
+    voidedPlanPayment('plan-repay', 1700),
+    activePlanPayment('plan-repay', 1700),
+  ];
+  const state = planPayableState(plan, ledger);
+  assert.equal(state.paid, 1700);
+  assert.equal(state.remaining, 0);
+  assert.equal(state.payable, false);
+  assert.equal(state.reason, 'paid');
+  assert.equal(balanceTone(state.total, state.remaining), 'green');
+});
+
+check('a zero-total plan with no payments stays neutral, not green', () => {
+  const state = planPayableState({ id: 'plan-zero', status: 'In Progress', total: 0, paid: 0, remaining: 0 }, []);
+  assert.equal(state.reason, 'noTotal');
+  assert.equal(balanceTone(state.total, state.remaining), 'neutral');
 });
 
 console.log(`\n${passed} checks passed`);

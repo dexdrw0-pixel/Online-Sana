@@ -2,9 +2,15 @@ import { dateKey, getDayRange, getWeekRange, getMonthRange, eachDayOfRange, isWi
 import {
   countsAsAppointment,
   countsAsRevenue,
+  dateKeyOfPlan,
+  planCountsAsRevenue,
+  planOutstandingOf,
+  planPaidOf,
+  planTotalOf,
   revenueOf,
   expectedRevenueOf,
   outstandingOf,
+  roundMoney,
 } from './statsRules.js';
 
 // The shared data provider for stats. All stats are derived from an array of
@@ -18,22 +24,32 @@ function keyOf(a) {
  * Compute full stats for a given period range (returned by getWeekRange,
  * getMonthRange, etc). Both ends are inclusive date keys.
  */
-export function computeStatsForRange(appointments, range) {
+export function computeStatsForRange(appointments, range, plans = []) {
   if (!range) return null;
 
   const current = (appointments || []).filter((a) => isWithinRange(a.appointment_date, range));
+  // Treatment plans have no visit date; attribute them to their own event date
+  // so a plan payment void changes the same collected/outstanding cards.
+  const currentPlans = (plans || []).filter((plan) => {
+    const day = dateKeyOfPlan(plan);
+    return day && isWithinRange(day, range)
+      && planCountsAsRevenue(plan?.status || 'In Progress');
+  });
+  const planRevenue = roundMoney(currentPlans.reduce((s, plan) => s + planPaidOf(plan), 0));
+  const planExpected = roundMoney(currentPlans.reduce((s, plan) => s + planTotalOf(plan), 0));
+  const planOutstanding = roundMoney(currentPlans.reduce((s, plan) => s + planOutstandingOf(plan), 0));
 
   const booked = current.filter((a) => a.status === 'Booked').length;
   const completed = current.filter((a) => a.status === 'Completed').length;
   const cancelled = current.filter((a) => a.status === 'Cancelled').length;
   const totalAppointments = current.filter((a) => countsAsAppointment(a.status)).length;
 
-  const totalRevenue = current.filter((a) => countsAsRevenue(a.status))
-    .reduce((s, a) => s + revenueOf(a), 0);
-  const expectedRevenue = current.filter((a) => countsAsRevenue(a.status))
-    .reduce((s, a) => s + expectedRevenueOf(a), 0);
-  const outstandingBalance = current.filter((a) => countsAsRevenue(a.status))
-    .reduce((s, a) => s + outstandingOf(a), 0);
+  const totalRevenue = roundMoney(current.filter((a) => countsAsRevenue(a.status))
+    .reduce((s, a) => s + revenueOf(a), 0) + planRevenue);
+  const expectedRevenue = roundMoney(current.filter((a) => countsAsRevenue(a.status))
+    .reduce((s, a) => s + expectedRevenueOf(a), 0) + planExpected);
+  const outstandingBalance = roundMoney(current.filter((a) => countsAsRevenue(a.status))
+    .reduce((s, a) => s + outstandingOf(a), 0) + planOutstanding);
 
   // Day series spanning the full range. Revenue trend and per-day charts use
   // this so empty days produce zero rows (rather than dropping entire days).
@@ -60,6 +76,13 @@ export function computeStatsForRange(appointments, range) {
       dayMap[day].expectedRevenue += expectedRevenueOf(a);
       dayMap[day].outstanding += outstandingOf(a);
     }
+  }
+  for (const plan of currentPlans) {
+    const day = dateKeyOfPlan(plan);
+    if (!day || !dayMap[day]) continue;
+    dayMap[day].revenue += planPaidOf(plan);
+    dayMap[day].expectedRevenue += planTotalOf(plan);
+    dayMap[day].outstanding += planOutstandingOf(plan);
   }
   const appointmentsPerDay = Object.values(dayMap).sort((a, b) => a.date.localeCompare(b.date));
 
@@ -120,9 +143,9 @@ export function computeStatsForRange(appointments, range) {
   };
 }
 
-export function computeTodayStats(appointments, reference) {
+export function computeTodayStats(appointments, reference, plans = []) {
   const range = getDayRange(reference ?? new Date());
-  const s = computeStatsForRange(appointments, range);
+  const s = computeStatsForRange(appointments, range, plans);
   const todayAppointments = s?.appointments || [];
   return {
     range,
@@ -137,18 +160,18 @@ export function computeTodayStats(appointments, reference) {
   };
 }
 
-export function computeWeekStats(appointments, reference) {
+export function computeWeekStats(appointments, reference, plans = []) {
   const range = getWeekRange(reference);
-  return computeStatsForRange(appointments, range);
+  return computeStatsForRange(appointments, range, plans);
 }
 
-export function computeMonthStats(appointments, reference) {
+export function computeMonthStats(appointments, reference, plans = []) {
   const range = getMonthRange(reference);
-  return computeStatsForRange(appointments, range);
+  return computeStatsForRange(appointments, range, plans);
 }
 
-export function computePeriodStats(appointments, period, reference) {
-  if (period === 'day') return computeStatsForRange(appointments, getDayRange(reference));
-  if (period === 'month') return computeStatsForRange(appointments, getMonthRange(reference));
-  return computeStatsForRange(appointments, getWeekRange(reference));
+export function computePeriodStats(appointments, period, reference, plans = []) {
+  if (period === 'day') return computeStatsForRange(appointments, getDayRange(reference), plans);
+  if (period === 'month') return computeStatsForRange(appointments, getMonthRange(reference), plans);
+  return computeStatsForRange(appointments, getWeekRange(reference), plans);
 }

@@ -2,21 +2,31 @@ import { apiFetch } from '../lib/apiClient';
 
 let cached = [];
 let listeners = [];
+let pendingFetch = null;
 
 function notify() {
   for (const fn of listeners) fn(cached);
 }
 
 export async function fetchServices() {
+  // Concurrent callers share one request. A failed refresh must not wipe the
+  // list already on screen.
+  if (pendingFetch) return pendingFetch;
+  pendingFetch = (async () => {
+    try {
+      const data = await apiFetch('/services');
+      cached = data || [];
+    } catch (err) {
+      console.error('[fetchServices]', err.message);
+    }
+    notify();
+    return cached;
+  })();
   try {
-    const data = await apiFetch('/services');
-    cached = data || [];
-  } catch (err) {
-    console.error('[fetchServices]', err.message);
-    cached = [];
+    return await pendingFetch;
+  } finally {
+    pendingFetch = null;
   }
-  notify();
-  return cached;
 }
 
 export function getServices() {

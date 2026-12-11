@@ -10,17 +10,22 @@ import {
   addPlanItem, updatePlanItem, deletePlanItem,
 } from '../api';
 import { getDoctors, fetchDoctors } from '../data/doctorsData';
-import { PLAN_TRANSITIONS } from '../lib/planning';
+import { useAuth } from '../context/AuthContext';
+import { PLAN_TRANSITIONS, clinicCurrency, normalizeItemPrice } from '../lib/planning';
+import { formatCurrency } from '../utils/formatCurrency';
 import { modalBackdrop, modalContent, useReducedMotion } from '../lib/motion';
+import { balanceTextClass } from '../lib/balanceColor';
 import TreatmentPlanPreview from './TreatmentPlanPreview';
 import toast from 'react-hot-toast';
 
 function emptyItem() {
-  return { id: null, description: '', _deleted: false };
+  return { id: null, description: '', unit_price: '', _deleted: false };
 }
 
 export default function TreatmentPlanEditor({ planId, patientId, patientName, doctorId, onClose, onSaved }) {
   const { t } = useTranslation();
+  const { clinic } = useAuth();
+  const currency = clinicCurrency(clinic);
   const reduced = useReducedMotion();
   const isNew = !planId;
 
@@ -94,7 +99,7 @@ export default function TreatmentPlanEditor({ planId, patientId, patientName, do
             .filter((it) => !it._deleted && String(it.description || '').trim())
             .map((it) => ({
               description: String(it.description).trim(),
-              unit_price: 0,
+              unit_price: normalizeItemPrice(it.unit_price),
             })),
         });
         toast.success(t('treatmentPlan.created'));
@@ -108,12 +113,13 @@ export default function TreatmentPlanEditor({ planId, patientId, patientName, do
       for (const it of items.filter((it) => !it._deleted && it.id)) {
         await updatePlanItem(it.id, {
           description: String(it.description || '').trim(),
+          unit_price: normalizeItemPrice(it.unit_price),
         });
       }
       for (const it of items.filter((it) => !it._deleted && !it.id && String(it.description || '').trim())) {
         await addPlanItem(plan.id, {
           description: String(it.description).trim(),
-          unit_price: 0,
+          unit_price: normalizeItemPrice(it.unit_price),
         });
       }
       const patch = {
@@ -143,6 +149,11 @@ export default function TreatmentPlanEditor({ planId, patientId, patientName, do
   const status = plan?.status || 'In Progress';
   const allowedNext = PLAN_TRANSITIONS[status] || [];
   const statusOptions = allowedNext;
+
+  const activeItems = items.filter((it) => !it._deleted && String(it.description || '').trim());
+  const planTotal = activeItems.reduce((sum, it) => sum + normalizeItemPrice(it.unit_price), 0);
+  const paidTotal = Number(plan?.paid) || 0;
+  const remainingBalance = Math.round((planTotal - paidTotal) * 100) / 100;
 
   const inputCls =
     'w-full px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-[#0F1420] text-gray-800 dark:text-gray-100 focus:ring-2 focus:ring-green-500 outline-none';
@@ -260,6 +271,25 @@ export default function TreatmentPlanEditor({ planId, patientId, patientName, do
                               aria-label={t('treatmentPlan.itemName')}
                               className={`${inputCls} flex-1 min-w-0`}
                             />
+                            <div className="w-28 shrink-0">
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                inputMode="decimal"
+                                value={it.unit_price ?? ''}
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  const parsed = Number(raw.replace(',', '.'));
+                                  if (raw !== '' && (!Number.isFinite(parsed) || parsed < 0)) return;
+                                  setItem(idx, { unit_price: raw });
+                                }}
+                                placeholder="0.00"
+                                aria-label={`${t('treatmentPlan.price')} (${currency})`}
+                                className={`${inputCls} text-end`}
+                              />
+                              <p className="mt-1 text-[11px] text-gray-400 text-end">{currency}</p>
+                            </div>
                             <button
                               type="button"
                               onClick={() => removeItem(idx)}
@@ -275,6 +305,26 @@ export default function TreatmentPlanEditor({ planId, patientId, patientName, do
                 </div>
                   </div>
                 </div>
+
+              {/* Live financial rail — totals follow the prices being edited. */}
+              <div className="py-5">
+                <div className="grid grid-cols-3 gap-3">
+                  <div className="p-3 rounded-xl bg-gray-50 dark:bg-[#0F1420]/60 border border-gray-100 dark:border-gray-700/40">
+                    <p className="text-[11px] uppercase tracking-wide text-gray-400">{t('treatmentPlan.total')}</p>
+                    <p className="font-semibold text-gray-800 dark:text-gray-100">{formatCurrency(planTotal, 2, currency)}</p>
+                  </div>
+                  <div className="p-3 rounded-xl bg-gray-50 dark:bg-[#0F1420]/60 border border-gray-100 dark:border-gray-700/40">
+                    <p className="text-[11px] uppercase tracking-wide text-gray-400">{t('patientDrawer.totalPaid')}</p>
+                    <p className="font-semibold text-green-600 dark:text-green-400">{formatCurrency(paidTotal, 2, currency)}</p>
+                  </div>
+                  <div className="p-3 rounded-xl bg-gray-50 dark:bg-[#0F1420]/60 border border-gray-100 dark:border-gray-700/40">
+                    <p className="text-[11px] uppercase tracking-wide text-gray-400">{t('patientDrawer.remainingBalance')}</p>
+                    <p className={`font-semibold ${balanceTextClass(planTotal, remainingBalance)}`}>
+                      {formatCurrency(remainingBalance, 2, currency)}
+                    </p>
+                  </div>
+                </div>
+              </div>
 
               {/* Notes */}
               <div className="py-5">

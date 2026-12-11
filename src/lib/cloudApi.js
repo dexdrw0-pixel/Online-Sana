@@ -702,6 +702,9 @@ async function patchAppointment(ctx, id, body) {
     patch.p_patient_id = patch.patient_id;
   }
   delete patch.patient_id;
+  // Money is ledger-only: never let a generic appointment PATCH write it.
+  delete patch.amount_paid;
+  delete patch.p_amount_paid;
   const { data, error } = await client.rpc('update_appointment', {
     p_appointment_id: id,
     p_patch: patch,
@@ -1642,11 +1645,14 @@ async function deletePlanItem(ctx, itemId) {
 async function listPayments(ctx, params) {
   const client = requireClient();
   const clinicId = requireClinic(ctx);
+  const showVoided = ['true', '1', 'yes'].includes(String(params.get('show_voided') || '').toLowerCase());
   let query = client
     .from('payments')
     .select('*')
-    .eq('clinic_id', clinicId)
-    .is('voided_at', null);
+    .eq('clinic_id', clinicId);
+  // Default stays receipt-only. Voided rows are opt-in so totals and the
+  // normal payment history never change accidentally.
+  if (!showVoided) query = query.is('voided_at', null);
   if (params.get('owner_type') && params.get('owner_id')) {
     query = query.eq('owner_type', params.get('owner_type')).eq('owner_id', params.get('owner_id'));
   }
@@ -2024,6 +2030,7 @@ const CLINIC_EDITABLE = [
   'address',
   'business_hours_open',
   'business_hours_close',
+  'logo_url',
   'instagram_handle',
   'facebook_page',
   'owner_name',

@@ -16,7 +16,7 @@ import { normalizeAlgerianPhone } from './phone';
 export { normalizeAlgerianPhone };
 
 export const PROFILE_COLUMNS =
-  'id, clinic_id, role, full_name, email, phone, status, requested_plan, plan, activated_at, subscription_expires_at, created_at, clinic:clinics(is_active)';
+  'id, clinic_id, role, full_name, email, phone, status, requested_plan, plan, activated_at, subscription_expires_at, must_change_password, created_at, clinic:clinics(is_active)';
 
 function requireClient() {
   if (!isSupabaseConfigured || !supabase) {
@@ -62,6 +62,33 @@ export function isSubscriptionCurrent(profile) {
   return new Date(profile.subscription_expires_at).getTime() > Date.now();
 }
 
+function errorStatus(error) {
+  return Number(error?.status ?? error?.statusCode) || 0;
+}
+
+// Supabase/PostgREST errors do not all carry the same shape. Network failures,
+// aborted requests and 5xx responses are transient: the account must stay as it
+// was until a definitive answer arrives.
+export function isRetryableAuthError(error) {
+  if (!error) return false;
+  const name = String(error.name || '');
+  const message = String(error.message || error.error_description || '');
+  if (name === 'TypeError' || name === 'AbortError' || name === 'AuthRetryableFetchError') return true;
+  const status = errorStatus(error);
+  if (status === 0 || (status >= 500 && status < 600)) return true;
+  return /failed to fetch|fetch failed|network|load failed|timeout|temporarily unavailable/i.test(message);
+}
+
+// Only an explicit signed-out / invalid-token response may end a session.
+// 403 (RLS/permission) and other 4xx errors are not proof that auth expired.
+export function isDefinitiveAuthError(error) {
+  if (!error) return false;
+  if (errorStatus(error) === 401) return true;
+  const code = String(error.code || '');
+  const message = String(error.message || error.error_description || '');
+  return code === 'PGRST301' || /jwt expired|invalid claim|invalid token|session not found/i.test(message);
+}
+
 export async function fetchProfile(userId) {
   const client = requireClient();
   if (!userId) return null;
@@ -84,6 +111,9 @@ export async function fetchProfileWithRetry(userId, attempts = 3) {
       const profile = await fetchProfile(userId);
       if (profile) return profile;
     } catch (err) {
+      // Do not keep hammering an invalid token, and never wait between network
+      // failures any longer than the short retry window below.
+      if (isDefinitiveAuthError(err) || !isRetryableAuthError(err)) throw err;
       lastError = err;
     }
     if (i < attempts - 1) {

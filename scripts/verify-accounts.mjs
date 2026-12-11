@@ -25,18 +25,37 @@
 //   node scripts/verify-accounts.mjs --locked=expired
 //       After the expire SQL: asserts the expired lockout.
 //
+//   node scripts/verify-accounts.mjs --isolation
+//       Creates TWO dummy accounts A and B and prints the SQL to activate them.
+//       Re-run --isolation after activation: as A it attempts reads, updates,
+//       deletes and Storage access against B's ids; every attempt must be
+//       denied or return 0 rows. It also checks anon legacy RPCs and B's rows
+//       are still intact. Uses an anon-key client only; never runs live by us.
+//
+//   node scripts/verify-accounts.mjs --reset
+//       Two-run password-reset check. First run creates two dummy accounts and
+//       prints activation + admin-reset commands. After activation and a reset
+//       with scripts/admin-reset-password.mjs, re-run and enter the temporary
+//       password when prompted (it is never written to a state file). It checks
+//       the old password fails, the temp password works, the flag is true and
+//       a normal user cannot set the flag on another profile.
+//
 // Exit code 0 = every assertion passed; 1 = at least one failed.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
+import { createInterface } from 'node:readline/promises';
+import { stdin as input, stdout as output } from 'node:process';
 import { createClient } from '@supabase/supabase-js';
-import { normalizeAlgerianPhone } from '../src/lib/phone.js';
+import { normalizeAlgerianPhone, phoneAccountEmail } from '../src/lib/password.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..');
 const statePath = path.join(here, '.verify-accounts-state.json');
+const ISOLATION_STATE_PATH = path.join(here, '.verify-isolation-state.json');
+const RESET_STATE_PATH = path.join(here, '.verify-reset-state.json');
 
 const TEST_PLAN = '6_months';
 const PHONE_DOMAIN = 'phone.sana.app';
@@ -49,7 +68,7 @@ const TENANT_TABLES = [
 ];
 
 const PROFILE_COLUMNS =
-  'id, clinic_id, role, full_name, email, phone, status, requested_plan, plan, activated_at, subscription_expires_at, created_at, clinic:clinics(is_active)';
+  'id, clinic_id, role, full_name, email, phone, status, requested_plan, plan, activated_at, subscription_expires_at, must_change_password, created_at, clinic:clinics(is_active)';
 
 function loadEnvFile() {
   const file = path.join(repoRoot, '.env');
@@ -124,6 +143,79 @@ function writeState(state) {
   fs.writeFileSync(statePath, JSON.stringify(state, null, 2), 'utf8');
 }
 
+function readIsolationState() {
+  if (!fs.existsSync(ISOLATION_STATE_PATH)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(ISOLATION_STATE_PATH, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function writeIsolationState(state) {
+  fs.writeFileSync(ISOLATION_STATE_PATH, JSON.stringify(state, null, 2), 'utf8');
+}
+
+function readResetState() {
+  if (!fs.existsSync(RESET_STATE_PATH)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(RESET_STATE_PATH, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function writeResetState(state) {
+  fs.writeFileSync(RESET_STATE_PATH, JSON.stringify(state, null, 2), 'utf8');
+}
+
+// Prompts without echo when attached to a terminal. The temporary password is
+// used only in memory for one sign-in attempt; it is never logged or saved.
+async function promptHidden(label) {
+  if (!input.isTTY || typeof input.setRawMode !== 'function') {
+    const rl = createInterface({ input, output });
+    try {
+      return await rl.question(label);
+    } finally {
+      rl.close();
+    }
+  }
+
+  output.write(label);
+  return new Promise((resolve) => {
+    let value = '';
+    const cleanup = () => {
+      input.removeListener('data', onData);
+      input.setRawMode(false);
+      input.pause();
+    };
+    const onData = (chunk) => {
+      const text = String(chunk);
+      if (text === '\n' || text === '\r') {
+        cleanup();
+        output.write('\n');
+        resolve(value);
+      } else if (text === '\u0003') {
+        cleanup();
+        output.write('\n');
+        process.exit(1);
+      } else if (text === '\u007f' || text === '\b') {
+        value = value.slice(0, -1);
+      } else {
+        value += text;
+      }
+    };
+    input.setRawMode(true);
+    input.resume();
+    input.on('data', onData);
+  });
+}
+
+// Dummy passwords are derived, never written to the state file or printed.
+function isolationPassword(label, suffix) {
+  return `SanaIso!${label}${suffix}`;
+}
+
 async function getProfile(client, userId) {
   const { data, error } = await client
     .from('profiles')
@@ -162,6 +254,23 @@ function iso(value) {
 
 async function tenantRows(client, table) {
   return client.from(table).select('id').limit(1);
+}
+
+// Shared assertion for the isolation phase: an attempt is safe only if it
+// errors or returns no usable rows/objects.
+async function expectBlocked(label, run) {
+  const { data, error } = await run();
+  if (error) {
+    pass(`${label} denied (${error.code || error.message})`);
+    return true;
+  }
+  const empty = Array.isArray(data) ? data.length === 0 : data == null;
+  if (empty) {
+    pass(`${label} returned no rows`);
+    return true;
+  }
+  fail(`${label} LEAKED/SUCCEEDED`, JSON.stringify(data)?.slice(0, 300));
+  return false;
 }
 
 // ── Phase 1: signup + pending lockdown ───────────────────────────────────────
@@ -755,6 +864,567 @@ update public.profiles
   console.log('Then run: node scripts/verify-accounts.mjs --locked=expired');
 }
 
+// ── Phase 6: cross-clinic isolation (two active dummy accounts) ─────────────
+
+async function createIsolationAccount(label, phone, suffix) {
+  const normalized = normalizeAlgerianPhone(phone);
+  if (!normalized) {
+    fail(`isolation ${label}: generated phone is invalid`, phone);
+    return null;
+  }
+
+  const authEmail = `${normalized}@${PHONE_DOMAIN}`;
+  const password = isolationPassword(label, suffix);
+  const client = freshClient();
+  const { data, error } = await client.auth.signUp({
+    email: authEmail,
+    password,
+    options: {
+      data: {
+        full_name: `Sana Isolation ${label} ${suffix}`,
+        clinic_name: `Sana Isolation Clinic ${label} ${suffix}`,
+        phone: normalized,
+        requested_plan: TEST_PLAN,
+      },
+    },
+  });
+  if (error) {
+    fail(`isolation ${label}: signup`, error.message);
+    return null;
+  }
+  if (!data?.user || !data.session) {
+    fail(`isolation ${label}: signup returned a user and session`, 'no user/session');
+    return null;
+  }
+
+  const profile = await getProfile(client, data.user.id).catch((err) => {
+    fail(`isolation ${label}: profile read`, err.message);
+    return null;
+  });
+  if (!profile) return null;
+
+  return {
+    client,
+    profile,
+    account: {
+      phone,
+      normalizedPhone: normalized,
+      authEmail,
+      userId: profile.id,
+      clinicId: profile.clinic_id,
+    },
+  };
+}
+
+async function assertPendingIsolation(client, label, profile) {
+  if (profile.status === 'pending') pass(`isolation ${label}: profile starts pending`);
+  else fail(`isolation ${label}: profile starts pending`, `status=${profile.status}`);
+
+  if (profile.clinic?.is_active === false) {
+    pass(`isolation ${label}: clinic starts inactive after 006`);
+  } else {
+    fail(
+      `isolation ${label}: clinic starts inactive after 006`,
+      `clinics.is_active=${profile.clinic?.is_active}`
+    );
+  }
+
+  let leaked = 0;
+  for (const table of TENANT_TABLES) {
+    const { data: rows, error } = await tenantRows(client, table);
+    if (isMissingTable(error)) {
+      leaked += 1;
+      fail(`isolation ${label} pending: ${table} missing`, error?.message);
+    } else if (error) {
+      pass(`isolation ${label} pending: ${table} denied (${error.code || 'error'})`);
+    } else if (Array.isArray(rows) && rows.length === 0) {
+      pass(`isolation ${label} pending: ${table} returns 0 rows`);
+    } else {
+      leaked += 1;
+      fail(`isolation ${label} pending: ${table} LEAKED rows`, JSON.stringify(rows?.slice(0, 2)));
+    }
+  }
+  if (leaked === 0) {
+    pass(`isolation ${label} pending: every tenant table is empty or denied`);
+  }
+
+  const { data: objects, error: storageError } = await client.storage
+    .from('patient-files')
+    .list('');
+  if (storageError) {
+    pass(`isolation ${label} pending: storage denied (${storageError.message})`);
+  } else if (!objects || objects.length === 0) {
+    pass(`isolation ${label} pending: storage returns 0 objects`);
+  } else {
+    fail(`isolation ${label} pending: storage LEAKED objects`, JSON.stringify(objects.slice(0, 2)));
+  }
+
+  const { data: inserted, error: insertError } = await client
+    .from('patients')
+    .insert({ clinic_id: profile.clinic_id, name: `PENDING ISO ${label} ${suffixOf(profile.id)}` })
+    .select('id');
+  if (insertError || !inserted || inserted.length === 0) {
+    pass(`isolation ${label} pending: tenant insert denied`);
+  } else {
+    fail(`isolation ${label} pending: tenant insert SUCCEEDED`, JSON.stringify(inserted));
+  }
+}
+
+function suffixOf(value) {
+  return String(value || '').slice(0, 8);
+}
+
+async function signInIsolation(state, label) {
+  const account = state.accounts[label];
+  const client = freshClient();
+  const { data, error } = await client.auth.signInWithPassword({
+    email: account.authEmail,
+    password: isolationPassword(label, state.suffix),
+  });
+  if (error) throw new Error(`isolation ${label} sign-in failed: ${error.message}`);
+  const profile = await getProfile(client, data.user.id);
+  return { client, profile, user: data.user };
+}
+
+async function seedIsolationRows(clientB, clinicId, suffix) {
+  const { data: patient, error: patientError } = await clientB
+    .from('patients')
+    .insert({ clinic_id: clinicId, name: `ISO B PATIENT ${suffix}` })
+    .select('id')
+    .single();
+  if (patientError || !patient) throw new Error(`patient seed: ${patientError?.message}`);
+
+  const appointmentDate = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+  const { data: booking, error: bookingError } = await clientB.rpc('book_appointment', {
+    p_clinic_id: clinicId,
+    p_date: appointmentDate,
+    p_time: '09:00',
+    p_patient_id: patient.id,
+    p_price: 100,
+    p_duration: 30,
+  });
+  const booked = Array.isArray(booking) ? booking[0] : booking;
+  if (bookingError || !booked?.appointment_id) {
+    throw new Error(`appointment seed: ${bookingError?.message || 'no appointment id'}`);
+  }
+
+  const { data: payment, error: paymentError } = await clientB.rpc('record_payment', {
+    p_owner_type: 'appointment',
+    p_owner_id: booked.appointment_id,
+    p_appointment_id: booked.appointment_id,
+    p_amount: 25,
+    p_method: 'cash',
+    p_note: `ISO B PAYMENT ${suffix}`,
+    p_paid_at: new Date().toISOString(),
+  });
+  if (paymentError || !payment?.id) {
+    throw new Error(`payment seed: ${paymentError?.message || 'no payment id'}`);
+  }
+
+  const { data: plan, error: planError } = await clientB
+    .from('treatment_plans')
+    .insert({
+      clinic_id: clinicId,
+      patient_id: patient.id,
+      diagnosis: `ISO B PLAN ${suffix}`,
+      status: 'In Progress',
+    })
+    .select('id')
+    .single();
+  if (planError || !plan) throw new Error(`plan seed: ${planError?.message}`);
+
+  const storagePath = `${clinicId}/isolation-${suffix}.pdf`;
+  const pdf = new Blob(['%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\n%%EOF\n'], {
+    type: 'application/pdf',
+  });
+  const { error: uploadError } = await clientB.storage
+    .from('patient-files')
+    .upload(storagePath, pdf, { contentType: 'application/pdf', upsert: true });
+  if (uploadError) throw new Error(`storage seed: ${uploadError.message}`);
+
+  return {
+    patientId: patient.id,
+    appointmentId: booked.appointment_id,
+    paymentId: payment.id,
+    planId: plan.id,
+    storagePath,
+  };
+}
+
+async function assertBRowsIntact(clientB, seeded) {
+  const targets = [
+    ['patients', seeded.patientId],
+    ['appointments', seeded.appointmentId],
+    ['payments', seeded.paymentId],
+    ['treatment_plans', seeded.planId],
+  ];
+  for (const [table, id] of targets) {
+    const { data, error } = await clientB.from(table).select('id').eq('id', id).maybeSingle();
+    if (error || !data) {
+      fail(`isolation: B ${table} still exists after A's attempts`, error?.message || 'not found');
+    } else {
+      pass(`isolation: B ${table} still exists after A's attempts`);
+    }
+  }
+  const { error: downloadError } = await clientB.storage
+    .from('patient-files')
+    .download(seeded.storagePath);
+  if (downloadError) {
+    fail('isolation: B storage object still exists after A\'s attempts', downloadError.message);
+  } else {
+    pass('isolation: B storage object still exists after A\'s attempts');
+  }
+}
+
+async function assertLegacyRpcsBlocked() {
+  const anon = freshClient();
+  const calls = [
+    [
+      'activate_license(text, text)',
+      'activate_license',
+      { p_key_hash: 'sana-verify-invalid', p_device_fingerprint: '0123456789abcdef' },
+    ],
+    [
+      'check_license_status(uuid, text)',
+      'check_license_status',
+      { p_license_id: randomUUID(), p_device_fingerprint: '0123456789abcdef' },
+    ],
+    [
+      'link_license_to_clinic(uuid, text, text, text)',
+      'link_license_to_clinic',
+      { p_license_id: randomUUID(), p_clinic_name: 'x', p_owner_name: 'x', p_device_fingerprint: '0123456789abcdef' },
+    ],
+    [
+      'provision_license_account(uuid, text, text, text, text, text)',
+      'provision_license_account',
+      {
+        p_license_id: randomUUID(),
+        p_device_fingerprint: '0123456789abcdef',
+        p_secret: 'SanaVerifySecret123',
+        p_clinic_name: 'x',
+        p_owner_name: 'x',
+        p_plan: 'basic',
+      },
+    ],
+  ];
+
+  for (const [signature, name, args] of calls) {
+    const { error } = await anon.rpc(name, args);
+    const denied = error && (error.code === '42501' || /permission denied/i.test(error.message));
+    if (denied) {
+      pass(`anon cannot execute ${signature}`);
+    } else {
+      fail(`anon cannot execute ${signature}`, error ? `${error.code || ''} ${error.message}` : 'RPC SUCCEEDED');
+    }
+  }
+}
+
+async function isolationPhase() {
+  const state = readIsolationState();
+
+  if (!state?.accounts?.A || !state?.accounts?.B) {
+    const suffix = randomSuffix();
+    console.log(`\n== Isolation setup: two dummy accounts (suffix ${suffix}) ==`);
+    console.log(`Project: ${SUPABASE_URL}\n`);
+
+    const a = await createIsolationAccount('A', `055${suffix.slice(0, 7)}`, suffix);
+    if (!a) return;
+    const b = await createIsolationAccount('B', `065${suffix.slice(0, 7)}`, suffix);
+    if (!b) return;
+
+    await assertPendingIsolation(a.client, 'A', a.profile);
+    await assertPendingIsolation(b.client, 'B', b.profile);
+
+    writeIsolationState({
+      createdAt: new Date().toISOString(),
+      suffix,
+      accounts: { A: a.account, B: b.account },
+      seeded: null,
+    });
+
+    console.log('\n== Next step (admin, SQL Editor) ==');
+    console.log('Activate both dummy accounts (005 approves their clinics and fills dates):');
+    console.log(`
+update public.profiles
+   set status = 'active'
+ where id in ('${a.account.userId}', '${b.account.userId}');
+`);
+    console.log('Then re-run: node scripts/verify-accounts.mjs --isolation');
+    return;
+  }
+
+  console.log(`\n== Cross-clinic isolation (created ${state.createdAt}, suffix ${state.suffix}) ==\n`);
+
+  const sessions = {};
+  for (const label of ['A', 'B']) {
+    try {
+      sessions[label] = await signInIsolation(state, label);
+    } catch (error) {
+      fail(`isolation ${label}: can sign in`, error.message);
+      return;
+    }
+    const profile = sessions[label].profile;
+    if (
+      profile?.status === 'active' &&
+      profile.clinic?.is_active === true &&
+      derivedAccountState(profile) === 'active'
+    ) {
+      pass(`isolation ${label}: active profile + active clinic + active account state`);
+    } else {
+      fail(`isolation ${label}: expected an active account`, `status=${profile?.status}, clinic=${profile?.clinic?.is_active}`);
+      return;
+    }
+  }
+
+  const clientA = sessions.A.client;
+  const clientB = sessions.B.client;
+  const clinicB = state.accounts.B.clinicId;
+
+  let seeded = state.seeded;
+  if (!seeded) {
+    try {
+      seeded = await seedIsolationRows(clientB, clinicB, state.suffix);
+    } catch (error) {
+      fail('isolation: seed B tenant rows', error.message);
+      return;
+    }
+    state.seeded = seeded;
+    writeIsolationState(state);
+  }
+
+  const targets = [
+    ['patients', seeded.patientId, { name: 'ISO A OVERWRITE' }],
+    ['appointments', seeded.appointmentId, { service_requested: 'ISO A OVERWRITE' }],
+    ['payments', seeded.paymentId, { note: 'ISO A OVERWRITE' }],
+    ['treatment_plans', seeded.planId, { diagnosis: 'ISO A OVERWRITE' }],
+  ];
+  for (const [table, id, patch] of targets) {
+    await expectBlocked(`isolation: A reads B ${table} by id`, () =>
+      clientA.from(table).select('id').eq('id', id).maybeSingle()
+    );
+    await expectBlocked(`isolation: A updates B ${table} by id`, () =>
+      clientA.from(table).update(patch).eq('id', id).select('id')
+    );
+    await expectBlocked(`isolation: A deletes B ${table} by id`, () =>
+      clientA.from(table).delete().eq('id', id).select('id')
+    );
+  }
+
+  await expectBlocked('isolation: A records a payment on B appointment via RPC', () =>
+    clientA.rpc('record_payment', {
+      p_owner_type: 'appointment',
+      p_owner_id: seeded.appointmentId,
+      p_appointment_id: seeded.appointmentId,
+      p_amount: 1,
+      p_method: 'cash',
+      p_note: 'ISO A RPC',
+      p_paid_at: new Date().toISOString(),
+    })
+  );
+  await expectBlocked('isolation: A updates B payment via RPC', () =>
+    clientA.rpc('update_payment', { p_payment_id: seeded.paymentId, p_note: 'ISO A RPC' })
+  );
+  await expectBlocked('isolation: A voids B payment via RPC', () =>
+    clientA.rpc('void_payment', { p_payment_id: seeded.paymentId })
+  );
+
+  await expectBlocked('isolation: A lists B storage prefix', () =>
+    clientA.storage.from('patient-files').list(`${clinicB}/`)
+  );
+  await expectBlocked('isolation: A downloads B storage object', () =>
+    clientA.storage.from('patient-files').download(seeded.storagePath)
+  );
+  await expectBlocked('isolation: A removes B storage object', () =>
+    clientA.storage.from('patient-files').remove([seeded.storagePath])
+  );
+
+  await assertBRowsIntact(clientB, seeded);
+  await assertLegacyRpcsBlocked();
+
+  console.log('\n== Isolation cleanup (admin, SQL Editor) ==');
+  printIsolationCleanup(state);
+}
+
+// ── Phase 7: admin password reset (two runs) ────────────────────────────────
+
+async function createResetAccount(label, phone, suffix) {
+  const normalized = normalizeAlgerianPhone(phone);
+  if (!normalized) {
+    fail(`reset ${label}: generated phone is invalid`, phone);
+    return null;
+  }
+
+  const authEmail = phoneAccountEmail(normalized);
+  const client = freshClient();
+  const { data, error } = await client.auth.signUp({
+    email: authEmail,
+    password: isolationPassword(label, suffix),
+    options: {
+      data: {
+        full_name: `Sana Reset ${label} ${suffix}`,
+        clinic_name: `Sana Reset Clinic ${label} ${suffix}`,
+        phone: normalized,
+        requested_plan: TEST_PLAN,
+      },
+    },
+  });
+  if (error) {
+    fail(`reset ${label}: signup`, error.code || 'signup failed');
+    return null;
+  }
+  if (!data?.user || !data.session) {
+    fail(`reset ${label}: signup returned a user and session`, 'no user/session');
+    return null;
+  }
+
+  const profile = await getProfile(client, data.user.id).catch(() => null);
+  if (!profile) {
+    fail(`reset ${label}: profile read`, 'profile not found');
+    return null;
+  }
+
+  return {
+    profile,
+    account: {
+      phone,
+      normalizedPhone: normalized,
+      authEmail,
+      userId: profile.id,
+      clinicId: profile.clinic_id,
+    },
+  };
+}
+
+async function resetSetupPhase() {
+  const suffix = randomSuffix();
+  console.log(`\n== Password reset setup: two dummy accounts (suffix ${suffix}) ==`);
+  console.log(`Project: ${SUPABASE_URL}\n`);
+
+  const r = await createResetAccount('R', `055${suffix.slice(0, 7)}`, suffix);
+  if (!r) return;
+  const b = await createResetAccount('B', `065${suffix.slice(0, 7)}`, suffix);
+  if (!b) return;
+
+  writeResetState({
+    createdAt: new Date().toISOString(),
+    suffix,
+    accounts: { R: r.account, B: b.account },
+  });
+
+  console.log('\n== Next step (admin, SQL Editor) ==');
+  console.log('Activate both dummy accounts (005 fills the plan/dates):');
+  console.log(`
+update public.clinics
+   set is_active = true
+ where user_id in ('${r.account.userId}', '${b.account.userId}');
+
+update public.profiles
+   set status = 'active'
+ where id in ('${r.account.userId}', '${b.account.userId}');
+`);
+  console.log('Then set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in the shell and run:');
+  console.log(`node scripts/admin-reset-password.mjs ${r.account.normalizedPhone}`);
+  console.log('Capture the one-time temporary password, then re-run:');
+  console.log('node scripts/verify-accounts.mjs --reset');
+}
+
+async function resetPhase() {
+  const state = readResetState();
+  if (!state?.accounts?.R || !state?.accounts?.B) {
+    await resetSetupPhase();
+    return;
+  }
+
+  const r = state.accounts.R;
+  const b = state.accounts.B;
+  console.log(`\n== Password reset verification (created ${state.createdAt}, suffix ${state.suffix}) ==`);
+  console.log('Enter the one-time temporary password from the admin reset script.');
+  const temporaryPassword = await promptHidden('Temporary password (input hidden): ');
+  if (!temporaryPassword) {
+    fail('reset: temporary password was provided', 'empty input');
+    return;
+  }
+
+  const oldClient = freshClient();
+  const oldAttempt = await oldClient.auth.signInWithPassword({
+    email: r.authEmail,
+    password: isolationPassword('R', state.suffix),
+  });
+  if (oldAttempt.error) pass('reset: old password is rejected');
+  else fail('reset: old password is rejected', 'old sign-in succeeded');
+
+  const tempClient = freshClient();
+  const tempAttempt = await tempClient.auth.signInWithPassword({
+    email: r.authEmail,
+    password: temporaryPassword,
+  });
+  if (tempAttempt.error) {
+    fail('reset: temporary password signs in', tempAttempt.error.code || 'sign-in failed');
+    return;
+  }
+  pass('reset: temporary password signs in');
+
+  const profileR = await getProfile(tempClient, tempAttempt.data.user.id).catch(() => null);
+  if (profileR?.must_change_password === true) pass('reset: must_change_password is true');
+  else fail('reset: must_change_password is true', `got ${profileR?.must_change_password}`);
+
+  const clientB = freshClient();
+  const signInB = await clientB.auth.signInWithPassword({
+    email: b.authEmail,
+    password: isolationPassword('B', state.suffix),
+  });
+  if (signInB.error) {
+    fail('reset: normal user B signs in', signInB.error.code || 'sign-in failed');
+    return;
+  }
+  const profileB = await getProfile(clientB, signInB.data.user.id).catch(() => null);
+  if (profileB?.must_change_password === false) pass('reset: B starts with must_change_password false');
+  else fail('reset: B starts with must_change_password false', `got ${profileB?.must_change_password}`);
+
+  const crossUpdate = await tempClient
+    .from('profiles')
+    .update({ must_change_password: true })
+    .eq('id', b.userId)
+    .select('id');
+  if (crossUpdate.error || !crossUpdate.data || crossUpdate.data.length === 0) {
+    pass('reset: normal user cannot set must_change_password on another profile');
+  } else {
+    fail('reset: normal user cannot set must_change_password on another profile', 'update succeeded');
+  }
+
+  const directUpdate = await tempClient
+    .from('profiles')
+    .update({ must_change_password: false })
+    .eq('id', r.userId)
+    .select('id');
+  if (directUpdate.error || !directUpdate.data || directUpdate.data.length === 0) {
+    pass('reset: owner cannot clear the flag by direct table update');
+  } else {
+    fail('reset: owner cannot clear the flag by direct table update', 'update succeeded');
+  }
+
+  const afterDirect = await getProfile(tempClient, tempAttempt.data.user.id).catch(() => null);
+  if (afterDirect?.must_change_password === true) pass('reset: flag stayed true after direct update');
+  else fail('reset: flag stayed true after direct update', `got ${afterDirect?.must_change_password}`);
+
+  const rpc = await tempClient.rpc('clear_must_change_password');
+  if (rpc.error) {
+    fail('reset: owner can clear own flag via RPC', rpc.error.code || 'rpc failed');
+  } else {
+    pass('reset: owner can clear own flag via RPC');
+  }
+  const afterRpc = await getProfile(tempClient, tempAttempt.data.user.id).catch(() => null);
+  if (afterRpc?.must_change_password === false) pass('reset: RPC cleared the flag');
+  else fail('reset: RPC cleared the flag', `got ${afterRpc?.must_change_password}`);
+
+  const profileBAfter = await getProfile(clientB, signInB.data.user.id).catch(() => null);
+  if (profileBAfter?.must_change_password === false) pass('reset: B flag is still false');
+  else fail('reset: B flag is still false', `got ${profileBAfter?.must_change_password}`);
+
+  console.log('\n== Reset verification cleanup (admin, SQL Editor) ==');
+  printResetCleanup(state);
+}
+
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
 function printCleanup(state) {
@@ -772,6 +1442,36 @@ delete from auth.users
 `);
 }
 
+function printIsolationCleanup(state) {
+  const ids = Object.values(state.accounts).map((a) => a.userId);
+  const clinicIds = Object.values(state.accounts).map((a) => a.clinicId);
+  const storageObject = state.seeded?.storagePath;
+  const storageSql = storageObject
+    ? `delete from storage.objects
+  where bucket_id = 'patient-files'
+    and name = '${storageObject}';
+`
+    : '';
+  console.log(`
+${storageSql}delete from public.clinics
+  where id in (${clinicIds.map((id) => `'${id}'`).join(', ')});
+delete from auth.users
+  where id in (${ids.map((id) => `'${id}'`).join(', ')});
+`);
+}
+
+function printResetCleanup(state) {
+  const ids = Object.values(state.accounts).map((a) => a.userId);
+  const clinicIds = Object.values(state.accounts).map((a) => a.clinicId);
+  console.log(`
+delete from public.clinics
+  where id in (${clinicIds.map((id) => `'${id}'`).join(', ')});
+delete from auth.users
+  where id in (${ids.map((id) => `'${id}'`).join(', ')});
+`);
+  console.log('Then remove the local state file: scripts/.verify-reset-state.json');
+}
+
 async function main() {
   const lockedArg = process.argv.find((arg) => arg.startsWith('--locked'));
   if (lockedArg) {
@@ -786,6 +1486,10 @@ async function main() {
     await activatedPhase();
   } else if (process.argv.includes('--reactivated')) {
     await reactivatedPhase();
+  } else if (process.argv.includes('--isolation')) {
+    await isolationPhase();
+  } else if (process.argv.includes('--reset')) {
+    await resetPhase();
   } else {
     await pendingPhase();
   }

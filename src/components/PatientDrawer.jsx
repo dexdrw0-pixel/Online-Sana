@@ -6,10 +6,12 @@ import { apiFetch } from '../lib/apiClient';
 import { getPatientAvatar } from '../utils/patientAvatars';
 import { formatCurrency } from '../utils/formatCurrency';
 import { useReducedMotion } from '../lib/motion';
+import { balanceTextClass } from '../lib/balanceColor';
 import { getServiceName } from '../data/servicesData';
 import { getDoctorForAppointment } from '../data/doctorsData';
 import DatePicker from './DatePicker';
 import TimePicker from './TimePicker';
+import RecordPaymentModal from './RecordPaymentModal';
 import toast from 'react-hot-toast';
 
 const statusBadgeColors = {
@@ -31,14 +33,17 @@ export default function PatientDrawer({ appointment, onClose, onUpdate }) {
   const [notesText, setNotesText] = useState('');
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [savingNotes, setSavingNotes] = useState(false);
+  const [payModal, setPayModal] = useState(false);
+  const [paidAmount, setPaidAmount] = useState(appointment?.amount_paid || 0);
 
   const avatar = getPatientAvatar(appointment?.name);
-  const balance = (appointment?.price || 0) - (appointment?.amount_paid || 0);
+  const balance = (appointment?.price || 0) - (paidAmount || 0);
   const editBalance = (editForm.price || 0) - (editForm.amount_paid || 0);
 
   useEffect(() => {
     setEditing(false);
-  }, [appointment?.appointment_id]);
+    setPaidAmount(appointment?.amount_paid || 0);
+  }, [appointment?.appointment_id, appointment?.amount_paid]);
 
   useEffect(() => {
     if (!appointment) return;
@@ -92,7 +97,7 @@ export default function PatientDrawer({ appointment, onClose, onUpdate }) {
       service_requested: getServiceName(appointment?.service_requested) || appointment?.service_requested || '',
       status: appointment?.status || 'Booked',
       price: appointment?.price || 0,
-      amount_paid: appointment?.amount_paid || 0,
+      amount_paid: paidAmount || 0,
       appointment_date: appointment?.appointment_date || '',
       appointment_time: appointment?.appointment_time || '',
     });
@@ -100,17 +105,7 @@ export default function PatientDrawer({ appointment, onClose, onUpdate }) {
   };
 
   const handleEditFormChange = (field, value) => {
-    const updated = { ...editForm, [field]: value };
-    if (field === 'price') {
-      const paid = Math.min(+value, updated.amount_paid);
-      updated.amount_paid = paid;
-    } else if (field === 'amount_paid') {
-      updated.amount_paid = Math.min(+value, editForm.price);
-    } else if (field === 'editBalance') {
-      const newBalance = Math.max(0, +value);
-      updated.amount_paid = Math.max(0, editForm.price - newBalance);
-    }
-    setEditForm(updated);
+    setEditForm(prev => ({ ...prev, [field]: value }));
   };
 
   const handleSaveEdit = async () => {
@@ -121,7 +116,6 @@ export default function PatientDrawer({ appointment, onClose, onUpdate }) {
         p_service: editForm.service_requested,
         p_status: editForm.status,
         p_price: +editForm.price,
-        p_amount_paid: +editForm.amount_paid,
         p_date: editForm.appointment_date,
         p_time: editForm.appointment_time,
       });
@@ -284,14 +278,23 @@ export default function PatientDrawer({ appointment, onClose, onUpdate }) {
                     <p className="font-medium text-gray-800 dark:text-gray-100">{formatCurrency(appointment?.price || 0, 2)}</p>
                   </div>
                   <div>
+                    <p className="text-xs text-gray-500 dark:text-gray-500 uppercase tracking-wide">{t('patients.amountPaid')}</p>
+                    <p className="font-medium text-gray-800 dark:text-gray-100">{formatCurrency(paidAmount, 2)}</p>
+                    <p className="mt-0.5 text-[11px] text-gray-400">{t('payments.ledgerOnly')}</p>
+                  </div>
+                  <div>
                     <p className="text-xs text-gray-500 dark:text-gray-500 uppercase tracking-wide">{t('patients.balance')}</p>
-                    <p className={`font-semibold ${balance > 0 ? 'text-orange-500' : 'text-green-600 dark:text-green-400'}`}>
+                    <p className={`font-semibold ${balanceTextClass(appointment?.price || 0, balance)}`}>
                       {formatCurrency(balance, 2)}
                     </p>
                   </div>
                 </div>
 
                 <div className="pt-4 border-t border-gray-100 dark:border-gray-700/30 space-y-2">
+                  <motion.button onClick={() => setPayModal(true)} {...tapProps}
+                    className="w-full py-2.5 border border-green-500 text-green-600 dark:text-green-400 rounded-xl font-medium text-sm hover:bg-green-50 dark:hover:bg-green-500/10 transition-colors cursor-pointer">
+                    {t('payments.record')}
+                  </motion.button>
                   <motion.button onClick={handleStartEdit} {...tapProps}
                     className="w-full py-2.5 bg-green-600 hover:bg-green-700 text-white rounded-xl font-medium text-sm transition-colors cursor-pointer">
                     {t('common.edit')}
@@ -358,15 +361,22 @@ export default function PatientDrawer({ appointment, onClose, onUpdate }) {
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{t('appointmentModal.amountPaid')}</label>
-                    <input type="number" value={editForm.amount_paid} onChange={e => handleEditFormChange('amount_paid', +e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-[#0F1420] text-gray-800 dark:text-gray-100 focus:ring-2 focus:ring-green-500 outline-none" />
+                    <p className="px-3 py-2 rounded-lg bg-gray-50 dark:bg-[#0F1420]/50 text-gray-600 dark:text-gray-300">
+                      {formatCurrency(editForm.amount_paid || 0, 2)}
+                    </p>
+                    <button type="button" onClick={() => setPayModal(true)}
+                      className="mt-1 text-[11px] text-green-600 dark:text-green-400 hover:underline cursor-pointer">
+                      {t('payments.record')}
+                    </button>
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{t('patients.balance')}</label>
-                    <input type="number" value={editBalance} onChange={e => handleEditFormChange('editBalance', +e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-[#0F1420] text-gray-800 dark:text-gray-100 focus:ring-2 focus:ring-green-500 outline-none" />
+                    <p className="px-3 py-2 rounded-lg bg-gray-50 dark:bg-[#0F1420]/50 text-gray-600 dark:text-gray-300">
+                      {formatCurrency(editBalance, 2)}
+                    </p>
                   </div>
                 </div>
+                <p className="text-[11px] text-gray-400">{t('payments.ledgerOnly')}</p>
                 <div className="flex gap-3 pt-2">
                   <motion.button type="submit" disabled={submitting} {...tapProps}
                     className="flex-1 py-2.5 bg-green-600 hover:bg-green-700 disabled:opacity-50 text-white rounded-xl font-medium transition-colors cursor-pointer">
@@ -460,7 +470,7 @@ export default function PatientDrawer({ appointment, onClose, onUpdate }) {
                               </div>
                               <div>
                                 <span className="text-gray-400">{t('patients.balance')}</span>
-                                <p className={`font-medium ${apptBalance > 0 ? 'text-orange-500' : 'text-green-600 dark:text-green-400'}`}>
+                                <p className={`font-medium ${balanceTextClass(appt.price || 0, apptBalance)}`}>
                                   {formatCurrency(apptBalance, 2)}
                                 </p>
                               </div>
@@ -506,6 +516,27 @@ export default function PatientDrawer({ appointment, onClose, onUpdate }) {
           </div>
         </motion.div>
       </motion.div>
+
+      {payModal && (
+        <RecordPaymentModal
+          ownerType="appointment"
+          ownerId={appointment?.appointment_id || appointment?.id}
+          appointmentId={appointment?.appointment_id || appointment?.id}
+          patientName={patientData?.name || appointment?.name}
+          remaining={Math.max(0, (Number(appointment?.price) || 0) - (paidAmount || 0))}
+          onClose={() => setPayModal(false)}
+          onSaved={(payment) => {
+            const added = Number(payment?.amount) || 0;
+            setPayModal(false);
+            setPaidAmount(prev => (Number(prev) || 0) + added);
+            setEditForm(prev => ({
+              ...prev,
+              amount_paid: (Number(prev.amount_paid) || 0) + added,
+            }));
+            onUpdate();
+          }}
+        />
+      )}
     </AnimatePresence>
   );
 }

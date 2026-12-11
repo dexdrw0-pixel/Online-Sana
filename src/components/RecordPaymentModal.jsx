@@ -49,8 +49,9 @@ export default function RecordPaymentModal({ ownerType, ownerId, appointmentId, 
     }
     setSubmitting(true);
     try {
+      let saved;
       if (isEdit) {
-        await updatePayment(payment.id, {
+        saved = await updatePayment(payment.id, {
           amount: value,
           method,
           note: note.trim(),
@@ -58,7 +59,7 @@ export default function RecordPaymentModal({ ownerType, ownerId, appointmentId, 
         });
         toast.success(t('payments.updated'));
       } else {
-        await recordPayment({
+        saved = await recordPayment({
           owner_type: ownerType,
           owner_id: ownerId,
           appointment_id: appointmentId || null,
@@ -70,7 +71,7 @@ export default function RecordPaymentModal({ ownerType, ownerId, appointmentId, 
         toast.success(t('payments.recorded'));
       }
       emitPaymentsChanged();
-      onSaved();
+      onSaved(saved);
     } catch (err) {
       toast.error(err?.message || t('common.error'));
     } finally {

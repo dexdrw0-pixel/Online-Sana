@@ -1,6 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { fetchAppointments, onDataChanged } from '../api';
-import { dateKey, getTodayKey } from '../utils/dates';
+import { fetchAppointments, fetchPatients, fetchTreatmentPlans, onDataChanged } from '../api';
+import {
+  dateKey,
+  getTodayKey,
+  getAppointmentFetchRange,
+  rangeContains,
+} from '../utils/dates';
 import {
   computeStatsForRange,
   computeTodayStats,
@@ -14,45 +19,83 @@ import { useAuth } from './AuthContext';
 // write to the same SQLite file without a push channel, so a short interval
 // plus a focus refetch picks those changes up without a manual reload.
 const POLL_MS = 20000;
-const APPT_FETCH_START = '2024-01-01';
-const APPT_FETCH_END = '2027-12-31';
 
 const StatsContext = createContext(null);
 
 export function StatsProvider({ children }) {
   const { clinicId } = useAuth();
   const [appointments, setAppointments] = useState([]);
+  const [plans, setPlans] = useState([]);
   const [loading, setLoading] = useState(true);
+  // One year back / two years ahead of today, widened only when a screen asks
+  // for dates outside that window.
+  const [fetchRange, setFetchRange] = useState(() => getAppointmentFetchRange());
+  const fetchRangeRef = useRef(fetchRange);
   const inFlight = useRef(false);
+  const pendingReload = useRef(false);
+  const reloadRef = useRef(null);
+
+  const ensureRangeLoaded = useCallback((requested) => {
+    if (!requested?.start || !requested?.end || !clinicId) return;
+    const current = fetchRangeRef.current;
+    if (rangeContains(current, requested.start) && rangeContains(current, requested.end)) return;
+    const next = {
+      start: requested.start < current.start ? requested.start : current.start,
+      end: requested.end > current.end ? requested.end : current.end,
+    };
+    fetchRangeRef.current = next;
+    setFetchRange(next);
+  }, [clinicId]);
 
   const reload = useCallback(async ({ silent = false } = {}) => {
     // Never hit the API before a clinic session exists: on the login, pending
     // and status screens there is nothing to report on yet, and a failed call
     // would paint an empty dataset over a good one.
-    if (!clinicId || inFlight.current) return;
+    if (!clinicId) return;
+    // A void/record can arrive while a fetch is running. Queue one more pass
+    // instead of dropping the invalidation (no new polling loop).
+    if (inFlight.current) {
+      pendingReload.current = true;
+      return;
+    }
     inFlight.current = true;
     if (!silent) setLoading(true);
     try {
-      const data = await fetchAppointments(APPT_FETCH_START, APPT_FETCH_END);
+      const { start, end } = fetchRangeRef.current;
+      const [data, patientRows] = await Promise.all([
+        fetchAppointments(start, end),
+        fetchPatients(),
+      ]);
       setAppointments(Array.isArray(data) ? data : []);
+      const ids = (Array.isArray(patientRows) ? patientRows : [])
+        .map((patient) => patient.id).filter(Boolean);
+      const planRows = ids.length > 0 ? await fetchTreatmentPlans(ids) : [];
+      setPlans(Array.isArray(planRows) ? planRows : []);
     } catch {
       // Keep the last good dataset on a transient failure rather than blanking
       // every screen.
     } finally {
       inFlight.current = false;
       setLoading(false);
+      if (pendingReload.current) {
+        pendingReload.current = false;
+        queueMicrotask(() => reloadRef.current?.({ silent: true }));
+      }
     }
   }, [clinicId]);
+  reloadRef.current = reload;
 
   useEffect(() => {
+    fetchRangeRef.current = fetchRange;
     if (!clinicId) {
       setAppointments([]);
+      setPlans([]);
       setLoading(false);
       return;
     }
     setLoading(true);
     reload();
-  }, [clinicId, reload]);
+  }, [clinicId, fetchRange, reload]);
 
   // Same-device writes (dashboard / calendar / AI agent routed through the
   // local API) fire the data-changed bus; refetch immediately.
@@ -80,26 +123,29 @@ export function StatsProvider({ children }) {
   );
 
   const value = useMemo(() => {
-    const today = computeTodayStats(data);
-    const week = computeWeekStats(data);
-    const month = computeMonthStats(data);
+    const today = computeTodayStats(data, undefined, plans);
+    const week = computeWeekStats(data, undefined, plans);
+    const month = computeMonthStats(data, undefined, plans);
 
     return {
       appointments: data,
+      plans,
       loading,
       reload,
+      ensureRangeLoaded,
+      fetchRange,
       today,
       week,
       month,
       todayKey: getTodayKey(),
       // Range-scoped access so the Calendar can show the summary for whatever
       // week/month the user navigated to, through the very same service.
-      statsForRange: (range) => computeStatsForRange(data, range),
+      statsForRange: (range) => computeStatsForRange(data, range, plans),
       todayCapacity: Math.min(today.count, DAILY_CAPACITY_SLOTS),
       dailyCapacitySlots: DAILY_CAPACITY_SLOTS,
       todayLoadLevel: loadLevelFor(today.count),
     };
-  }, [data, loading, reload]);
+  }, [data, plans, loading, reload, ensureRangeLoaded, fetchRange]);
 
   return <StatsContext.Provider value={value}>{children}</StatsContext.Provider>;
 }

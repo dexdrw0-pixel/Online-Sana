@@ -11,6 +11,8 @@ import { formatCurrency } from '../utils/formatCurrency';
 import { getDoctors } from '../data/doctorsData';
 import { getServiceName } from '../data/servicesData';
 import { modalBackdrop, modalContent, useReducedMotion } from '../lib/motion';
+import { balanceTextClass } from '../lib/balanceColor';
+import RecordPaymentModal from './RecordPaymentModal';
 
 export default function AppointmentModal({ appointment, onClose, onUpdate }) {
   const { t } = useTranslation();
@@ -20,6 +22,7 @@ export default function AppointmentModal({ appointment, onClose, onUpdate }) {
     service_requested: getServiceName(appointment?.service_requested) || appointment?.service_requested || '',
   }));
   const [submitting, setSubmitting] = useState(false);
+  const [payModal, setPayModal] = useState(false);
   const reduced = useReducedMotion();
 
   const balance = (form.price || 0) - (form.amount_paid || 0);
@@ -50,7 +53,6 @@ export default function AppointmentModal({ appointment, onClose, onUpdate }) {
         p_appointment_id: appointment.appointment_id,
         p_service: form.service_requested,
         p_price: form.price,
-        p_amount_paid: form.amount_paid,
         p_date: form.appointment_date,
         p_time: form.appointment_time,
       });
@@ -168,8 +170,10 @@ export default function AppointmentModal({ appointment, onClose, onUpdate }) {
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{t('appointmentModal.amountPaid')}</label>
-                  <input type="number" value={form.amount_paid} onChange={e => setForm({...form, amount_paid: +e.target.value})}
-                    className="w-full px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-[#0F1420] text-gray-800 dark:text-gray-100 focus:ring-2 focus:ring-green-500 outline-none" />
+                  <p className="px-3 py-2 rounded-lg bg-gray-50 dark:bg-[#0F1420]/50 text-gray-600 dark:text-gray-300">
+                    {formatCurrency(form.amount_paid || 0, 2)}
+                  </p>
+                  <p className="mt-1 text-[11px] text-gray-400">{t('payments.ledgerOnly')}</p>
                 </div>
               </div>
               <div className="flex gap-3 pt-2">
@@ -232,16 +236,21 @@ export default function AppointmentModal({ appointment, onClose, onUpdate }) {
                 <div>
                   <p className="text-xs text-gray-500 dark:text-gray-500 uppercase tracking-wide">{t('patients.amountPaid')}</p>
                   <p className="font-medium text-gray-800 dark:text-gray-100">{formatCurrency(form.amount_paid || 0, 2)}</p>
+                  <p className="mt-0.5 text-[11px] text-gray-400">{t('payments.ledgerOnly')}</p>
                 </div>
                 <div>
                   <p className="text-xs text-gray-500 dark:text-gray-500 uppercase tracking-wide">{t('patients.balance')}</p>
-                  <p className={`font-semibold ${balance > 0 ? 'text-orange-500' : 'text-green-600 dark:text-green-400'}`}>
+                  <p className={`font-semibold ${balanceTextClass(form.price || 0, balance)}`}>
                     {formatCurrency(balance, 2)}
                   </p>
                 </div>
               </div>
 
               <div className="flex gap-3 pt-4 border-t border-gray-100 dark:border-gray-700/30">
+                <motion.button onClick={() => setPayModal(true)} {...tapProps}
+                  className="flex-1 py-2.5 border border-green-500 text-green-600 dark:text-green-400 rounded-xl font-medium hover:bg-green-50 dark:hover:bg-green-500/10 transition-colors cursor-pointer">
+                  {t('payments.record')}
+                </motion.button>
                 <motion.button onClick={() => setEditing(true)} {...tapProps}
                   className="flex-1 py-2.5 bg-green-600 hover:bg-green-700 text-white rounded-xl font-medium transition-colors cursor-pointer">
                   {t('common.update')}
@@ -255,6 +264,25 @@ export default function AppointmentModal({ appointment, onClose, onUpdate }) {
           )}
         </motion.div>
       </motion.div>
+
+      {payModal && (
+        <RecordPaymentModal
+          ownerType="appointment"
+          ownerId={appointment.appointment_id || appointment.id}
+          appointmentId={appointment.appointment_id || appointment.id}
+          patientName={form.name}
+          remaining={Math.max(0, (Number(form.price) || 0) - (Number(form.amount_paid) || 0))}
+          onClose={() => setPayModal(false)}
+          onSaved={(payment) => {
+            setPayModal(false);
+            setForm(prev => ({
+              ...prev,
+              amount_paid: (Number(prev.amount_paid) || 0) + (Number(payment?.amount) || 0),
+            }));
+            onUpdate();
+          }}
+        />
+      )}
     </AnimatePresence>
   );
 }

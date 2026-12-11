@@ -20,6 +20,8 @@ import Doctors from './pages/Doctors';
 import Services from './pages/Services';
 import Appointments from './pages/Appointments';
 import Inventory from './pages/Inventory';
+import PasswordChangeGate from './components/PasswordChangeGate';
+import { isSupabaseConfigured } from './lib/supabaseClient';
 
 function LicensedRoute({ children }) {
   return (
@@ -59,6 +61,51 @@ function SetupGate() {
   return <ServerSetup />;
 }
 
+// An administrator reset this account's password: nothing else may render
+// until the user has chosen a new one. Pending/suspended/expired keep their
+// normal screens because the gate is limited to the active state.
+function AuthRoutes() {
+  const { initializing, accountStatus, profile } = useAuth();
+
+  if (initializing || accountStatus === 'loading') {
+    return (
+      <div className="min-h-screen bg-[#0F1420] flex items-center justify-center">
+        <p className="text-sm text-gray-400">Starting Sana…</p>
+      </div>
+    );
+  }
+
+  if (
+    isSupabaseConfigured &&
+    accountStatus === 'active' &&
+    profile?.must_change_password === true
+  ) {
+    return <PasswordChangeGate />;
+  }
+
+  return (
+    <Routes>
+      <Route path="/login" element={<Login />} />
+      <Route path="/signup" element={<Signup />} />
+      <Route path="/pending" element={<AccountStatus />} />
+      <Route path="/suspended" element={<AccountStatus />} />
+      <Route path="/expired" element={<AccountStatus />} />
+      <Route path="/dashboard" element={<LicensedRoute><Dashboard /></LicensedRoute>} />
+      <Route path="/calendar" element={<LicensedRoute><Calendar /></LicensedRoute>} />
+      <Route path="/appointments" element={<LicensedRoute><Appointments /></LicensedRoute>} />
+      <Route path="/patients" element={<LicensedRoute><Patients /></LicensedRoute>} />
+      <Route path="/plans" element={<Navigate to="/patients" replace />} />
+      <Route path="/analytics" element={<LicensedRoute><Analytics /></LicensedRoute>} />
+      <Route path="/doctors" element={<LicensedRoute><Doctors /></LicensedRoute>} />
+      <Route path="/services" element={<LicensedRoute><Services /></LicensedRoute>} />
+      <Route path="/inventory" element={<LicensedRoute><Inventory /></LicensedRoute>} />
+      <Route path="/settings" element={<LicensedRoute><Settings /></LicensedRoute>} />
+      <Route path="/" element={<RootRedirect />} />
+      <Route path="*" element={<RootRedirect />} />
+    </Routes>
+  );
+}
+
 export default function App() {
   return (
     <HashRouter>
@@ -67,8 +114,8 @@ export default function App() {
       <ErrorBoundary>
       <ThemeProvider>
         <LanguageProvider>
-          <ConnectionProvider>
           <AuthProvider>
+          <ConnectionProvider>
           {/* Single source of truth for the appointments dataset every stat is
               derived from. Inside AuthProvider so it can wait for a clinic
               session, and above the routes so Dashboard, Analytics, Calendar and
@@ -76,29 +123,11 @@ export default function App() {
           <StatsProvider>
             <ErrorBoundary>
           <SetupGate />
-          <Routes>
-            <Route path="/login" element={<Login />} />
-            <Route path="/signup" element={<Signup />} />
-            <Route path="/pending" element={<AccountStatus />} />
-            <Route path="/suspended" element={<AccountStatus />} />
-            <Route path="/expired" element={<AccountStatus />} />
-            <Route path="/dashboard" element={<LicensedRoute><Dashboard /></LicensedRoute>} />
-            <Route path="/calendar" element={<LicensedRoute><Calendar /></LicensedRoute>} />
-            <Route path="/appointments" element={<LicensedRoute><Appointments /></LicensedRoute>} />
-            <Route path="/patients" element={<LicensedRoute><Patients /></LicensedRoute>} />
-            <Route path="/plans" element={<Navigate to="/patients" replace />} />
-            <Route path="/analytics" element={<LicensedRoute><Analytics /></LicensedRoute>} />
-            <Route path="/doctors" element={<LicensedRoute><Doctors /></LicensedRoute>} />
-            <Route path="/services" element={<LicensedRoute><Services /></LicensedRoute>} />
-            <Route path="/inventory" element={<LicensedRoute><Inventory /></LicensedRoute>} />
-            <Route path="/settings" element={<LicensedRoute><Settings /></LicensedRoute>} />
-            <Route path="/" element={<RootRedirect />} />
-            <Route path="*" element={<RootRedirect />} />
-          </Routes>
+          <AuthRoutes />
           </ErrorBoundary>
           </StatsProvider>
-          </AuthProvider>
           </ConnectionProvider>
+          </AuthProvider>
           </LanguageProvider>
         </ThemeProvider>
       </ErrorBoundary>

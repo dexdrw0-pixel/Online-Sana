@@ -23,6 +23,9 @@ i18n.use(initReactI18next).init({
 });
 
 i18n.on('languageChanged', (lng) => {
+  if (lng === 'en' || lng === 'ar' || lng === 'fr') {
+    try { localStorage.setItem(LOCALE_KEY, lng); } catch {}
+  }
   const dir = lng === 'ar' ? 'rtl' : 'ltr';
   document.documentElement.setAttribute('dir', dir);
   document.documentElement.setAttribute('lang', lng);

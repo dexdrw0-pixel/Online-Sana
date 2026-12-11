@@ -10,6 +10,7 @@ import { clinicCurrency, planMoney } from '../lib/planning';
 import { formatCurrency } from '../utils/formatCurrency';
 import { getPatientAvatar } from '../utils/patientAvatars';
 import { staggerContainer, cardItem, useReducedMotion } from '../lib/motion';
+import { balanceTextClass } from '../lib/balanceColor';
 import { useAuth } from '../context/AuthContext';
 import TreatmentPlanEditor from '../components/TreatmentPlanEditor';
 import PatientPicker from '../components/PatientPicker';
@@ -181,9 +182,9 @@ export default function Plans() {
                       </td>
                       <td className="px-5 py-3.5 text-right">
                         <div className="flex items-center justify-end gap-2">
-                          <Wallet className={`w-4 h-4 shrink-0 ${money.remaining > 0 ? 'text-[#E8604C]' : 'text-green-600 dark:text-green-400'}`} />
+                          <Wallet className={`w-4 h-4 shrink-0 ${balanceTextClass(money.total, money.remaining)}`} />
                           <span>
-                            <span className={`block text-sm font-medium ${money.remaining > 0 ? 'text-[#E8604C]' : money.remaining < 0 ? 'text-amber-600 dark:text-amber-400' : 'text-green-700 dark:text-green-400'}`}>
+                            <span className={`block text-sm font-medium ${balanceTextClass(money.total, money.remaining)}`}>
                               {money.remaining < 0
                                 ? `${t('treatmentPlan.overpaid')}: ${formatCurrency(-money.remaining, 2, currency)}`
                                 : formatCurrency(money.remaining, 2, currency)}

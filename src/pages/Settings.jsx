@@ -11,13 +11,15 @@ import TimePicker from '../components/TimePicker';
 import { apiFetch } from '../lib/apiClient';
 import { isSubscriptionCurrent } from '../lib/account';
 import { planLabelKey } from '../lib/plans';
+import { isSupabaseConfigured } from '../lib/supabaseClient';
+import PasswordChangeForm from '../components/PasswordChangeForm';
 import toast from 'react-hot-toast';
 
 const desktop = (typeof window !== 'undefined' && window.sanaDesktop) || null;
 
 export default function Settings() {
   const { t, i18n } = useTranslation();
-  const { clinicId, profile } = useAuth();
+  const { clinicId, profile, refreshClinic } = useAuth();
   const reduced = useReducedMotion();
   const [activeTab, setActiveTab] = useState('general');
   const [loading, setLoading] = useState(true);
@@ -99,6 +101,7 @@ export default function Settings() {
           slot_buffer_minutes: Math.max(0, Math.min(120, Number(form.slotBufferMinutes) || 0)),
         },
       });
+      await refreshClinic();
       toast.success(t('settings.saveSuccess'));
     } catch (err) {
       toast.error(t('settings.saveError') + ': ' + err.message);
@@ -501,6 +504,28 @@ export default function Settings() {
             </div>
           )}
         </form>
+
+        {activeTab === 'general' && isSupabaseConfigured && (
+          <div className="bg-white dark:bg-[#1A2235] rounded-2xl shadow-[0_2px_12px_rgba(0,0,0,0.06)] dark:shadow-none dark:border dark:border-gray-700/50 p-6 space-y-4">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-lg bg-[#4CD964]/10 dark:bg-[#6BD879]/20 flex items-center justify-center shrink-0">
+                <KeyRound className="w-4 h-4 text-[#16a34a] dark:text-[#6BD879]" />
+              </div>
+              <div>
+                <h3 className="text-sm font-semibold text-gray-600 dark:text-gray-400 uppercase tracking-wide">
+                  {t('passwordChange.title', 'Change password')}
+                </h3>
+                <p className="text-xs text-gray-400 dark:text-gray-500 mt-0.5">
+                  {t('passwordChange.description', 'Verify your current password, then choose a new one.')}
+                </p>
+              </div>
+            </div>
+            <PasswordChangeForm
+              variant="settings"
+              onSuccess={() => toast.success(t('passwordChange.success', 'Password updated.'))}
+            />
+          </div>
+        )}
     </div>
   );
 }

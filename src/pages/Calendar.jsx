@@ -217,10 +217,17 @@ function loadStoredFilters() {
 export default function CalendarPage() {
   const { t, i18n } = useTranslation();
   // Same dataset and same stats service as Dashboard/Analytics.
-  const { appointments, loading, reload, statsForRange } = useClinicStats();
+  const { appointments, loading, reload, statsForRange, ensureRangeLoaded } = useClinicStats();
   const { clinic, clinicId } = useAuth();
   const [currentDate, setCurrentDate] = useState(new Date());
   const [view, setView] = useState('week');
+
+  // Navigating beyond the default rolling window loads the wider range on demand.
+  useEffect(() => {
+    const range = view === 'month' ? getMonthRange(currentDate) : getWeekRange(currentDate);
+    ensureRangeLoaded(range);
+  }, [currentDate, view, ensureRangeLoaded]);
+
   const [selectedAppt, setSelectedAppt] = useState(null);
   const [quick, setQuick] = useState(null); // { appt, x, y }
   const [patientAppt, setPatientAppt] = useState(null); // PatientProfile drawer

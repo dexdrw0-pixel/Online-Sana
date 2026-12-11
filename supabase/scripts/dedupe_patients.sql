@@ -6,8 +6,8 @@
 --   real patient can appear as 2-3 separate rows in the same clinic. This
 --   script identifies those likely-duplicate groups (keyed by phone number,
 --   the most reliable key for this dataset) and, once reviewed, merges them:
---   appointment/treatment_plan/note/file rows are repointed at one canonical
---   patient, and the now-orphaned duplicates are deleted.
+--   appointment/treatment_plan/note/file/payment rows are repointed at one
+--   canonical patient, and the now-orphaned duplicates are deleted.
 --
 -- IMPORTANT
 --   * Run the DRY RUN first, review every group, then run APPLY.
@@ -68,7 +68,8 @@ SELECT g.clinic_id,
        (SELECT count(*) FROM appointments  a WHERE a.patient_id = g.id) AS appts,
        (SELECT count(*) FROM treatment_plans tp WHERE tp.patient_id = g.id) AS plans,
        (SELECT count(*) FROM patient_notes  pn WHERE pn.patient_id = g.id) AS notes,
-       (SELECT count(*) FROM patient_files  pf WHERE pf.patient_id = g.id) AS files
+       (SELECT count(*) FROM patient_files  pf WHERE pf.patient_id = g.id) AS files,
+       (SELECT count(*) FROM payments pay WHERE pay.patient_id = g.id) AS payments
 FROM grouped g
 ORDER BY g.clinic_id, g.phone, g.rn;
 
@@ -120,6 +121,16 @@ WHERE p.clinic_id = c.clinic_id
   AND lower(btrim(p.phone_number)) = c.phone
   AND p.id <> c.canonical_id
   AND f.patient_id = p.id;
+
+-- 007 keeps these in sync automatically when the owner appointment/plan is
+-- repointed above. The explicit update makes the intent auditable and also
+-- covers rows whose owner was already canonical.
+UPDATE payments pay SET patient_id = c.canonical_id
+FROM patients p, _canon c
+WHERE p.clinic_id = c.clinic_id
+  AND lower(btrim(p.phone_number)) = c.phone
+  AND p.id <> c.canonical_id
+  AND pay.patient_id = p.id;
 
 -- 2c. Delete the now-orphaned duplicate patient rows.
 DELETE FROM patients p

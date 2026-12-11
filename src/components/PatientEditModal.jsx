@@ -3,17 +3,19 @@ import { motion } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
 import { updatePatient, updateAppointment } from '../api';
 import { modalBackdrop, modalContent, useReducedMotion } from '../lib/motion';
+import { formatCurrency } from '../utils/formatCurrency';
 import { getDoctors } from '../data/doctorsData';
 import { getServices } from '../data/servicesData';
 import DatePicker from './DatePicker';
 import TimePicker from './TimePicker';
+import RecordPaymentModal from './RecordPaymentModal';
 import toast from 'react-hot-toast';
 
 export default function PatientEditModal({ appointment, patientData, onClose, onSaved }) {
   const { t } = useTranslation();
   const reduced = useReducedMotion();
 
-  const doctors = getDoctors().filter(d => d.active !== false);
+  const doctors = getDoctors().filter(d => d.is_active !== false);
   const services = getServices();
 
   const [name, setName] = useState(patientData?.name || appointment?.name || '');
@@ -26,17 +28,12 @@ export default function PatientEditModal({ appointment, patientData, onClose, on
   const [amountPaid, setAmountPaid] = useState(appointment?.amount_paid || 0);
   const [status, setStatus] = useState(appointment?.status || 'Booked');
   const [submitting, setSubmitting] = useState(false);
+  const [payModal, setPayModal] = useState(false);
 
   const balance = Math.max(0, (+price || 0) - (+amountPaid || 0));
 
   const handlePriceChange = (val) => {
-    const newPrice = +val;
-    setPrice(newPrice);
-    setAmountPaid(prev => Math.min(+prev, newPrice));
-  };
-
-  const handleAmountPaidChange = (val) => {
-    setAmountPaid(Math.min(+val, +price || 0));
+    setPrice(+val);
   };
 
   const handleSave = async () => {
@@ -54,7 +51,6 @@ export default function PatientEditModal({ appointment, patientData, onClose, on
           p_doctor_id: doctorId || null,
           p_service: serviceId,
           p_price: +price,
-          p_amount_paid: +amountPaid,
           p_status: status,
         });
       }
@@ -150,8 +146,10 @@ export default function PatientEditModal({ appointment, patientData, onClose, on
             </div>
             <div>
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{t('appointmentModal.amountPaid')}</label>
-              <input type="number" value={amountPaid} onChange={e => handleAmountPaidChange(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-[#0F1420] text-gray-800 dark:text-gray-100 focus:ring-2 focus:ring-green-500 outline-none" />
+              <p className="px-3 py-2 rounded-lg bg-gray-50 dark:bg-[#0F1420]/50 text-gray-600 dark:text-gray-300">
+                {formatCurrency(amountPaid || 0, 2)}
+              </p>
+              <p className="mt-1 text-[11px] text-gray-400">{t('payments.ledgerOnly')}</p>
             </div>
             <div>
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{t('patients.balance')}</label>
@@ -174,6 +172,14 @@ export default function PatientEditModal({ appointment, patientData, onClose, on
         <div className="p-6 border-t border-gray-100 dark:border-gray-700/30 flex gap-3">
           <motion.button
             type="button"
+            onClick={() => setPayModal(true)}
+            {...(!reduced ? { whileTap: { scale: 0.97 } } : {})}
+            className="flex-1 py-2.5 border border-green-500 text-green-600 dark:text-green-400 rounded-xl font-medium text-sm hover:bg-green-50 dark:hover:bg-green-500/10 transition-colors cursor-pointer"
+          >
+            {t('payments.record')}
+          </motion.button>
+          <motion.button
+            type="button"
             onClick={handleSave}
             disabled={submitting || !name.trim()}
             {...(!reduced ? { whileTap: { scale: 0.97 } } : {})}
@@ -191,6 +197,21 @@ export default function PatientEditModal({ appointment, patientData, onClose, on
           </motion.button>
         </div>
       </motion.div>
+
+      {payModal && (
+        <RecordPaymentModal
+          ownerType="appointment"
+          ownerId={appointment?.appointment_id || appointment?.id}
+          appointmentId={appointment?.appointment_id || appointment?.id}
+          patientName={name}
+          remaining={Math.max(0, (+price || 0) - (+amountPaid || 0))}
+          onClose={() => setPayModal(false)}
+          onSaved={(payment) => {
+            setPayModal(false);
+            setAmountPaid(prev => (+prev || 0) + (Number(payment?.amount) || 0));
+          }}
+        />
+      )}
     </motion.div>
   );
 }

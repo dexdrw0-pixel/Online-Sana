@@ -34,7 +34,10 @@ import PatientNoteModal from './PatientNoteModal';
 import PatientFileUpload from './PatientFileUpload';
 import PatientEditModal from './PatientEditModal';
 import PatientTimeline from './PatientTimeline';
-import { planMoney, clinicCurrency } from '../lib/planning';
+import { clinicCurrency } from '../lib/planning';
+import { countsAsRevenue, expectedRevenueOf, outstandingOf, revenueOf } from '../lib/statsRules';
+import { balanceTextClass } from '../lib/balanceColor';
+import { buildPayableItems, payableTotals, planMoneyFields } from '../lib/payables';
 import StatusBadge from './StatusBadge';
 import InfoRow from './InfoRow';
 import CardActions from './CardActions';
@@ -76,6 +79,7 @@ export default function PatientProfile({ appointment, onClose, onUpdate }) {
   const [editAppointment, setEditAppointment] = useState(null);
   const [groupIds, setGroupIds] = useState([]);
   const [paymentEvents, setPaymentEvents] = useState([]);
+  const [showVoidedPayments, setShowVoidedPayments] = useState(false);
   const [payModal, setPayModal] = useState(null); // { ownerType, ownerId, appointmentId, remaining }
 
   const tapProps = reduced ? {} : { whileTap: { scale: 0.97 } };
@@ -103,7 +107,7 @@ export default function PatientProfile({ appointment, onClose, onUpdate }) {
           fetchTreatmentPlans(groupIds),
           fetchPatientNotes(groupIds),
           fetchPatientFiles(groupIds),
-          Promise.all(groupIds.map((id) => fetchPayments({ patient_id: id }))).then((lists) => {
+          Promise.all(groupIds.map((id) => fetchPayments({ patient_id: id, show_voided: showVoidedPayments }))).then((lists) => {
             const seen = new Set();
             return lists.flat().filter((p) => (seen.has(p.id) ? false : (seen.add(p.id), true)));
           }),
@@ -126,7 +130,7 @@ export default function PatientProfile({ appointment, onClose, onUpdate }) {
     } finally {
       setLoading(false);
     }
-  }, [appointment?.appointment_id, appointment?.patient_id, appointment?.clinic_id, appointment?.phone_number]);
+  }, [appointment?.appointment_id, appointment?.patient_id, appointment?.clinic_id, appointment?.phone_number, showVoidedPayments]);
 
   useEffect(() => {
     loadPatient();
@@ -142,7 +146,7 @@ export default function PatientProfile({ appointment, onClose, onUpdate }) {
   const reloadPayments = async () => {
     if (!patientData?.id) return;
     const ids = await fetchPatientGroup({ clinic_id: patientData.clinic_id, patientId: patientData.id, phone: patientData.phone_number });
-    const lists = await Promise.all(ids.map((id) => fetchPayments({ patient_id: id })));
+    const lists = await Promise.all(ids.map((id) => fetchPayments({ patient_id: id, show_voided: showVoidedPayments })));
     const seen = new Set();
     setPaymentEvents(lists.flat().filter((p) => (seen.has(p.id) ? false : (seen.add(p.id), true))));
     // Refresh appointment totals (server keeps them in sync with payments).
@@ -154,7 +158,7 @@ export default function PatientProfile({ appointment, onClose, onUpdate }) {
     if (!confirm(t('payments.voidConfirm'))) return;
     try {
       await voidPayment(paymentId);
-      await reloadPayments();
+      await Promise.all([reloadPayments(), reloadPlans()]);
       emitPaymentsChanged();
       toast.success(t('payments.voided'));
     } catch {
@@ -218,14 +222,15 @@ export default function PatientProfile({ appointment, onClose, onUpdate }) {
     }
   };
 
-  const paymentsSummary = appointmentsHistory.reduce((acc, a) => {
-    const cost = a.price || 0;
-    const paid = a.amount_paid || 0;
-    acc.totalCost += cost;
-    acc.totalPaid += paid;
-    acc.remaining += cost - paid;
-    return acc;
-  }, { totalCost: 0, totalPaid: 0, remaining: 0 });
+  // One payable-item list drives both the summary and the record buttons, so a
+  // treatment plan with a balance cannot be omitted by either surface.
+  const payableItems = buildPayableItems({
+    appointments: appointmentsHistory,
+    plans: treatmentPlans,
+    payments: paymentEvents,
+  });
+  const planPayables = payableItems.filter(item => item.kind === 'plan');
+  const paymentsSummary = payableTotals(payableItems);
 
   const avatar = getPatientAvatar(patientData?.name || appointment?.name);
 
@@ -373,6 +378,7 @@ export default function PatientProfile({ appointment, onClose, onUpdate }) {
                           <PlanCard
                             key={plan.id}
                             plan={plan}
+                            payments={paymentEvents}
                             t={t}
                             currency={currency}
                             onEdit={() => setPlanEditor({ planId: plan.id })}
@@ -438,20 +444,32 @@ export default function PatientProfile({ appointment, onClose, onUpdate }) {
 
                 {tab === 'payments' && (
                   <div className="space-y-5">
-                    {appointmentsHistory.length === 0 ? (
+                    {payableItems.length === 0 && paymentEvents.length === 0 ? (
                       <EmptyTabState icon="document" text={t('patientDrawer.paymentsEmpty')} />
                     ) : (
                       <>
                         {/* Payment summary */}
                         <div>
-                          <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide mb-3">{t('patientDrawer.paymentSummary')}</p>
+                          <div className="flex items-center justify-between gap-3 mb-3">
+                            <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide">{t('patientDrawer.paymentSummary')}</p>
+                            <label htmlFor="show-voided-payments" className="flex items-center gap-1.5 text-[11px] text-gray-500 dark:text-gray-400 cursor-pointer">
+                              <input
+                                id="show-voided-payments"
+                                type="checkbox"
+                                checked={showVoidedPayments}
+                                onChange={(e) => setShowVoidedPayments(e.target.checked)}
+                                className="accent-green-600 cursor-pointer"
+                              />
+                              {t('payments.showVoided')}
+                            </label>
+                          </div>
                           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                             <StatCard label={t('patientDrawer.totalCost')} value={formatCurrency(paymentsSummary.totalCost, 2, currency)} color="text-[#1C1C1E] dark:text-gray-100" />
                             <StatCard label={t('patientDrawer.totalPaid')} value={formatCurrency(paymentsSummary.totalPaid, 2, currency)} color="text-green-600 dark:text-green-400" />
                             <StatCard
                               label={paymentsSummary.remaining < 0 ? t('treatmentPlan.overpaid') : t('patientDrawer.remainingBalance')}
                               value={formatCurrency(Math.abs(paymentsSummary.remaining), 2, currency)}
-                              color={paymentsSummary.remaining > 0 ? 'text-orange-500' : paymentsSummary.remaining < 0 ? 'text-amber-600 dark:text-amber-400' : 'text-green-600 dark:text-green-400'}
+                              color={balanceTextClass(paymentsSummary.totalCost, paymentsSummary.remaining)}
                             />
                           </div>
                         </div>
@@ -464,6 +482,7 @@ export default function PatientProfile({ appointment, onClose, onUpdate }) {
                               <PaymentCard
                                 key={appt.appointment_id}
                                 appt={appt}
+                                payments={paymentEvents}
                                 t={t}
                                 currency={currency}
                                 onClick={() => { setEditAppointment(appt); setShowEditModal(true); }}
@@ -471,12 +490,35 @@ export default function PatientProfile({ appointment, onClose, onUpdate }) {
                                   ownerType: 'appointment',
                                   ownerId: appt.id,
                                   appointmentId: appt.id,
-                                  remaining: Math.max(0, (appt.price || 0) - (appt.amount_paid || 0)),
+                                  remaining: Math.max(0, outstandingOf(appt, paymentEvents)),
                                 })}
                               />
                             ))}
                           </div>
                         </div>
+
+                        {/* Treatment-plan balances + record */}
+                        {planPayables.length > 0 && (
+                          <div>
+                            <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide mb-3">{t('patientDrawer.treatmentPlans')}</p>
+                            <div className="space-y-3">
+                              {planPayables.map(item => (
+                                <PlanPaymentCard
+                                  key={item.key}
+                                  item={item}
+                                  t={t}
+                                  currency={currency}
+                                  onRecord={() => setPayModal({
+                                    ownerType: 'treatment_plan',
+                                    ownerId: item.ownerId,
+                                    appointmentId: null,
+                                    remaining: Math.max(0, item.remaining),
+                                  })}
+                                />
+                              ))}
+                            </div>
+                          </div>
+                        )}
 
                         {/* Received payments (single source of truth) */}
                         {paymentEvents.length > 0 && (
@@ -579,7 +621,10 @@ export default function PatientProfile({ appointment, onClose, onUpdate }) {
                 patientName={patientData?.name || appointment?.name}
                 remaining={payModal.remaining}
                 onClose={() => setPayModal(null)}
-                onSaved={async () => { setPayModal(null); await reloadPayments(); }}
+                onSaved={async () => {
+                  setPayModal(null);
+                  await Promise.all([reloadPayments(), reloadPlans()]);
+                }}
               />
             )}
           </AnimatePresence>
@@ -590,7 +635,7 @@ export default function PatientProfile({ appointment, onClose, onUpdate }) {
 }
 
 function AppointmentCard({ appt, t, currency, onClick }) {
-  const remaining = (appt.price || 0) - (appt.amount_paid || 0);
+  const remaining = outstandingOf(appt);
   return (
     <div
       onClick={onClick}
@@ -613,9 +658,9 @@ function AppointmentCard({ appt, t, currency, onClick }) {
       <div className="mt-3 pt-3 border-t border-gray-100 dark:border-gray-700/30 flex items-center justify-between gap-2">
         <div className="flex items-center gap-3 min-w-0">
           <InfoRow variant="inline" icon={Clock} value={appt.appointment_time || '—'} />
-          <InfoRow variant="inline" icon={Banknote} value={formatCurrency(appt.price || 0, 2, currency)} />
+          <InfoRow variant="inline" icon={Banknote} value={formatCurrency(expectedRevenueOf(appt), 2, currency)} />
         </div>
-        <span className={`text-xs font-medium shrink-0 flex items-center gap-1 ${remaining > 0 ? 'text-orange-500' : 'text-green-600 dark:text-green-400'}`}>
+        <span className={`text-xs font-medium shrink-0 flex items-center gap-1 ${balanceTextClass(expectedRevenueOf(appt), remaining)}`}>
           <Wallet className="w-3.5 h-3.5" />
           {t('patients.balance')}: {formatCurrency(remaining, 2, currency)}
         </span>
@@ -624,16 +669,24 @@ function AppointmentCard({ appt, t, currency, onClick }) {
   );
 }
 
-function PaymentCard({ appt, t, currency, onClick, onRecord }) {
-  const cost = appt.price || 0;
-  const paid = appt.amount_paid || 0;
-  const remaining = cost - paid;
-  const payStatus = remaining <= 0 ? 'Paid' : paid > 0 ? 'Partially Paid' : 'Unpaid';
-  const payLabel = payStatus === 'Paid'
-    ? t('patientDrawer.paid')
-    : payStatus === 'Partially Paid'
-      ? t('patientDrawer.partiallyPaid')
-      : t('patientDrawer.unpaid');
+function PaymentCard({ appt, payments, t, currency, onClick, onRecord }) {
+  const cost = expectedRevenueOf(appt);
+  const paid = revenueOf(appt, payments);
+  const remaining = outstandingOf(appt, payments);
+  const payStatus = !countsAsRevenue(appt.status)
+    ? 'Cancelled'
+    : remaining <= 0
+      ? 'Paid'
+      : paid > 0
+        ? 'Partially Paid'
+        : 'Unpaid';
+  const payLabel = payStatus === 'Cancelled'
+    ? t('status.cancelled')
+    : payStatus === 'Paid'
+      ? t('patientDrawer.paid')
+      : payStatus === 'Partially Paid'
+        ? t('patientDrawer.partiallyPaid')
+        : t('patientDrawer.unpaid');
   return (
     <div
       onClick={onClick}
@@ -660,7 +713,7 @@ function PaymentCard({ appt, t, currency, onClick, onRecord }) {
       <div className="mt-3 pt-3 border-t border-gray-100 dark:border-gray-700/30 grid grid-cols-2 gap-3">
         <InfoRow icon={Banknote} label={t('patientDrawer.totalCost')} value={formatCurrency(cost, 2, currency)} />
         <InfoRow icon={Wallet} label={t('patientDrawer.totalPaid')} value={formatCurrency(paid, 2, currency)} valueClass="text-green-600 dark:text-green-400" />
-        <InfoRow icon={CalendarDays} label={t('patientDrawer.remainingBalance')} value={formatCurrency(remaining, 2, currency)} valueClass={remaining > 0 ? 'text-orange-500' : 'text-green-600 dark:text-green-400'} />
+        <InfoRow icon={CalendarDays} label={t('patientDrawer.remainingBalance')} value={formatCurrency(remaining, 2, currency)} valueClass={balanceTextClass(cost, remaining)} />
       </div>
       {onRecord && remaining > 0 && (
         <button
@@ -674,9 +727,63 @@ function PaymentCard({ appt, t, currency, onClick, onRecord }) {
   );
 }
 
-function PlanCard({ plan, t, currency, onEdit, onDelete }) {
+function PlanPaymentCard({ item, t, currency, onRecord }) {
+  const payStatus = item.payable
+    ? item.paid > 0 ? 'Partially Paid' : 'Unpaid'
+    : item.reason === 'cancelled' ? 'Cancelled' : 'Paid';
+  const payLabel = payStatus === 'Cancelled'
+    ? t('status.cancelled')
+    : payStatus === 'Paid'
+      ? t('patientDrawer.paid')
+      : payStatus === 'Partially Paid'
+        ? t('patientDrawer.partiallyPaid')
+        : t('patientDrawer.unpaid');
+  const reason = item.reason === 'cancelled'
+    ? t('payments.notPayableCancelled', 'Cancelled plans are not payable')
+    : item.reason === 'noTotal'
+      ? t('payments.notPayableNoTotal', 'No billable items on this plan')
+      : item.reason === 'overpaid'
+        ? t('treatmentPlan.overpaid')
+        : t('payments.notPayableFullyPaid', 'Fully paid');
+  return (
+    <div className="p-4 rounded-xl bg-gray-50 dark:bg-[#0F1420] border border-gray-100 dark:border-gray-700/30">
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-10 h-10 rounded-lg bg-[#4CD964]/10 dark:bg-[#6BD879]/20 flex items-center justify-center shrink-0">
+            <ClipboardList className="w-[18px] h-[18px] text-[#16a34a] dark:text-[#6BD879]" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-[#1C1C1E] dark:text-gray-100 truncate">{item.title || t('patientDrawer.planTitle')}</p>
+            <p className="text-xs text-gray-400 dark:text-gray-500 mt-0.5 flex items-center gap-1.5">
+              <CalendarDays className="w-3.5 h-3.5" />
+              {item.date || '—'}
+            </p>
+          </div>
+        </div>
+        <StatusBadge status={payStatus}>{payLabel}</StatusBadge>
+      </div>
+      <div className="mt-3 pt-3 border-t border-gray-100 dark:border-gray-700/30 grid grid-cols-2 gap-3">
+        <InfoRow icon={Banknote} label={t('patientDrawer.totalCost')} value={formatCurrency(item.total, 2, currency)} />
+        <InfoRow icon={Wallet} label={t('patientDrawer.totalPaid')} value={formatCurrency(item.paid, 2, currency)} valueClass="text-green-600 dark:text-green-400" />
+        <InfoRow icon={CalendarDays} label={t('patientDrawer.remainingBalance')} value={formatCurrency(Math.abs(item.remaining), 2, currency)} valueClass={balanceTextClass(item.total, item.remaining)} />
+      </div>
+      {item.payable ? (
+        <button
+          onClick={() => onRecord()}
+          className="mt-3 w-full py-2 rounded-xl text-xs font-medium bg-green-600 hover:bg-green-700 text-white transition-colors cursor-pointer"
+        >
+          {t('payments.record')}
+        </button>
+      ) : (
+        <p className="mt-3 text-[11px] text-gray-400 dark:text-gray-500">{reason}</p>
+      )}
+    </div>
+  );
+}
+
+function PlanCard({ plan, payments, t, currency, onEdit, onDelete }) {
   const planLabel = t(`treatmentPlan.status_${String(plan.status || 'In Progress').toLowerCase().replace(/\s+/g, '')}`, plan.status);
-  const money = planMoney(plan);
+  const money = planMoneyFields(plan, payments);
   return (
     <div
       onClick={onEdit}
@@ -714,7 +821,7 @@ function PlanCard({ plan, t, currency, onEdit, onDelete }) {
           <span className="text-gray-500 dark:text-gray-400">
             {t('treatmentPlan.total')}: <span className="font-semibold text-gray-700 dark:text-gray-200">{formatCurrency(money.total, 2, currency)}</span>
           </span>
-          <span className={`font-semibold ${money.remaining > 0 ? 'text-orange-500' : 'text-green-600 dark:text-green-400'}`}>
+          <span className={`font-semibold ${balanceTextClass(money.total, money.remaining)}`}>
             {t('patientDrawer.remainingBalance')}: {formatCurrency(money.remaining, 2, currency)}
           </span>
         </div>

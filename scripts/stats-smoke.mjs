@@ -35,8 +35,13 @@ import {
   endOfDay,
 } from '../src/utils/dates.js';
 import {
+  activePaymentsFor,
+  balanceTone,
   countsAsAppointment,
   countsAsRevenue,
+  paidFromPayments,
+  planOutstandingOf,
+  planPaidOf,
   revenueOf,
   expectedRevenueOf,
   outstandingOf,
@@ -207,6 +212,22 @@ check('a CANCELLED appointment with money paid is not revenue and not owed', () 
   assert.equal(revenueOf(c), 0);
   assert.equal(expectedRevenueOf(c), 0);
   assert.equal(outstandingOf(c), 0);
+});
+
+check('profile-style totals exclude cancelled visits from cost, paid and balance', () => {
+  // Same reduce PatientProfile now performs with the shared statsRules helpers.
+  const history = [
+    appt({ appointment_id: 'profile-booked', status: 'Booked', price: 3000, amount_paid: 1000 }),
+    appt({ appointment_id: 'profile-cancelled', status: 'Cancelled', price: 3000, amount_paid: 1000 }),
+    appt({ appointment_id: 'profile-done', status: 'Completed', price: 2000, amount_paid: 2000 }),
+  ];
+  const summary = history.reduce((acc, a) => {
+    acc.totalCost += expectedRevenueOf(a);
+    acc.totalPaid += revenueOf(a);
+    acc.remaining += outstandingOf(a);
+    return acc;
+  }, { totalCost: 0, totalPaid: 0, remaining: 0 });
+  assert.deepEqual(summary, { totalCost: 5000, totalPaid: 3000, remaining: 2000 });
 });
 
 check('an overpaid appointment shows a 0 balance, never a negative one', () => {
@@ -419,6 +440,111 @@ check('an inverted or empty range yields no days instead of throwing', () => {
   assert.equal(rangeLength(null), 0);
   assert.equal(computeStatsForRange(DATA, null), null);
   assert.equal(computeStatsForRange(undefined, getWeekRange('2026-10-01')).counts.total, 0);
+});
+
+// =============================================================================
+// Void regression — a voided ledger row is never paid money, on either owner.
+// =============================================================================
+function voidedPayment(ownerType, ownerId, amount) {
+  return {
+    owner_type: ownerType,
+    owner_id: ownerId,
+    appointment_id: ownerType === 'appointment' ? ownerId : null,
+    amount,
+    method: 'cash',
+    voided_at: '2026-11-24T09:00:00Z',
+  };
+}
+
+function activePayment(ownerType, ownerId, amount) {
+  return { ...voidedPayment(ownerType, ownerId, amount), voided_at: null };
+}
+
+check('a full 1 700 payment that is voided leaves the full 1 700 outstanding', () => {
+  // amount_paid is deliberately stale: the ledger must win when supplied.
+  const a = appt({ appointment_id: 'void-full', status: 'Booked', price: 1700, amount_paid: 1700 });
+  const ledger = [voidedPayment('appointment', 'void-full', 1700)];
+  assert.equal(activePaymentsFor(ledger, 'appointment', 'void-full').length, 0);
+  assert.equal(paidFromPayments(ledger, 'appointment', 'void-full'), 0);
+  assert.equal(revenueOf(a, ledger), 0);
+  assert.equal(outstandingOf(a, ledger), 1700);
+  assert.equal(balanceTone(expectedRevenueOf(a), outstandingOf(a, ledger)), 'orange');
+
+  const plan = { id: 'plan-void-full', status: 'In Progress', total: 1700, paid: 1700, remaining: 0 };
+  const planLedger = [voidedPayment('treatment_plan', 'plan-void-full', 1700)];
+  assert.equal(planPaidOf(plan, planLedger), 0, 'stale plan.paid must not survive a void');
+  assert.equal(planOutstandingOf(plan, planLedger), 1700);
+});
+
+check('a partial payment that is voided leaves the full 1 700 outstanding', () => {
+  const a = appt({ appointment_id: 'void-partial', status: 'Booked', price: 1700, amount_paid: 500 });
+  const ledger = [voidedPayment('appointment', 'void-partial', 500)];
+  assert.equal(paidFromPayments(ledger, 'appointment', 'void-partial'), 0);
+  assert.equal(revenueOf(a, ledger), 0);
+  assert.equal(outstandingOf(a, ledger), 1700);
+
+  // A different, still-active partial payment on the same owner is counted.
+  const mixed = [activePayment('appointment', 'void-partial', 300), ...ledger];
+  assert.equal(paidFromPayments(mixed, 'appointment', 'void-partial'), 300);
+  assert.equal(outstandingOf(a, mixed), 1400);
+});
+
+check('void then re-pay counts only the new non-voided payment', () => {
+  const a = appt({ appointment_id: 'void-repay', status: 'Booked', price: 1700, amount_paid: 0 });
+  const ledger = [
+    voidedPayment('appointment', 'void-repay', 1700),
+    activePayment('appointment', 'void-repay', 1700),
+  ];
+  assert.equal(paidFromPayments(ledger, 'appointment', 'void-repay'), 1700);
+  assert.equal(revenueOf(a, ledger), 1700);
+  assert.equal(outstandingOf(a, ledger), 0);
+  assert.equal(balanceTone(expectedRevenueOf(a), outstandingOf(a, ledger)), 'green');
+});
+
+check('a cancelled appointment with a voided payment counts as an appointment, never as money', () => {
+  const c = appt({
+    appointment_id: 'void-cancelled',
+    appointment_date: '2026-11-24',
+    status: 'Cancelled',
+    price: 1700,
+    amount_paid: 1700, // stale mirror
+  });
+  const ledger = [voidedPayment('appointment', 'void-cancelled', 1700)];
+  assert.equal(revenueOf(c, ledger), 0);
+  assert.equal(expectedRevenueOf(c), 0);
+  assert.equal(outstandingOf(c, ledger), 0);
+  assert.equal(balanceTone(expectedRevenueOf(c), outstandingOf(c, ledger)), 'neutral');
+  const stats = computeStatsForRange([c], getDayRange('2026-11-24'));
+  assert.equal(stats.counts.total, 1);
+  assert.equal(stats.money.totalRevenue, 0);
+  assert.equal(stats.money.expectedRevenue, 0);
+  assert.equal(stats.money.outstandingBalance, 0);
+});
+
+check('Dashboard/Analytics plan cards follow the same void rule', () => {
+  const range = getDayRange('2026-11-24');
+  const plan = {
+    id: 'plan-dash',
+    status: 'In Progress',
+    total: 1700,
+    paid: 0,
+    remaining: 1700,
+    created_at: '2026-11-24T09:00:00Z',
+  };
+  const voided = computeStatsForRange([], range, [plan]);
+  assert.equal(voided.money.totalRevenue, 0);
+  assert.equal(voided.money.expectedRevenue, 1700);
+  assert.equal(voided.money.outstandingBalance, 1700);
+  assert.equal(voided.daySeries.find((d) => d.date === '2026-11-24').outstanding, 1700);
+
+  const repaid = computeStatsForRange([], range, [{ ...plan, paid: 1700, remaining: 0 }]);
+  assert.equal(repaid.money.totalRevenue, 1700);
+  assert.equal(repaid.money.outstandingBalance, 0);
+
+  const cancelled = computeStatsForRange([], range, [{ ...plan, status: 'Cancelled', paid: 1700, remaining: 0 }]);
+  assert.equal(cancelled.money.expectedRevenue, 0, 'a cancelled plan is not billable');
+  assert.equal(cancelled.money.totalRevenue, 0);
+  assert.equal(cancelled.money.outstandingBalance, 0);
 });
 
 // =============================================================================

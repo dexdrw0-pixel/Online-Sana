@@ -9,21 +9,31 @@ export const ATTENDANCE_OPTIONS = [
 
 let cached = [];
 let listeners = [];
+let pendingFetch = null;
 
 function notify() {
   for (const fn of listeners) fn(cached);
 }
 
 export async function fetchDoctors() {
+  // Concurrent callers share one request. A failed refresh must not wipe the
+  // list already on screen.
+  if (pendingFetch) return pendingFetch;
+  pendingFetch = (async () => {
+    try {
+      const data = await apiFetch('/doctors');
+      cached = data || [];
+    } catch (err) {
+      console.error('[fetchDoctors]', err.message);
+    }
+    notify();
+    return cached;
+  })();
   try {
-    const data = await apiFetch('/doctors');
-    cached = data || [];
-  } catch (err) {
-    console.error('[fetchDoctors]', err.message);
-    cached = [];
+    return await pendingFetch;
+  } finally {
+    pendingFetch = null;
   }
-  notify();
-  return cached;
 }
 
 export function getDoctors() {

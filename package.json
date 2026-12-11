@@ -13,6 +13,8 @@
     "db:smoke": "node scripts/db-smoke.mjs",
     "test:stats": "node scripts/stats-smoke.mjs",
     "test:planning": "node scripts/planning-smoke.mjs",
+    "test:payables": "node scripts/payables-smoke.mjs",
+    "test:password": "node scripts/password-smoke.mjs",
     "test:phase3": "node scripts/phase3-battery.mjs",
     "preview": "vite preview",
     "electron": "electron .",
