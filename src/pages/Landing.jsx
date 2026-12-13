@@ -431,11 +431,26 @@ export default function Landing() {
                   <p className="mt-4 text-gray-500 leading-relaxed">{t('landing.featuresReceptionistDesc')}</p>
                 </div>
                 <div className="bg-gray-50 rounded-2xl p-8 border border-gray-100">
-                  <div className="space-y-3">
-                    <div className="flex justify-start"><div className="bg-gray-100 rounded-2xl rounded-bl-sm px-4 py-3 max-w-[80%] text-sm text-gray-600">Hi, I'd like to book an appointment for tomorrow please</div></div>
-                    <div className="flex justify-end"><div className="bg-[#4CD964]/10 rounded-2xl rounded-br-sm px-4 py-3 max-w-[80%] text-sm text-gray-700">Of course! We have availability at 10:00 or 14:00. Which works best for you?</div></div>
-                    <div className="flex justify-start"><div className="bg-gray-100 rounded-2xl rounded-bl-sm px-4 py-3 max-w-[80%] text-sm text-gray-600">10:00 is perfect</div></div>
-                    <div className="flex justify-end"><div className="bg-[#4CD964]/10 rounded-2xl rounded-br-sm px-4 py-3 max-w-[80%] text-sm text-gray-700">Great! You're confirmed for tomorrow at 10:00. See you then!</div></div>
+                  <div className="bg-white rounded-xl border border-gray-100 p-4 shadow-sm">
+                    <div className="flex items-center justify-between mb-3">
+                      <span className="text-[10px] uppercase tracking-wider text-gray-400">New booking request</span>
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#4CD964]/10 text-[#3aa94e] font-medium">Instagram</span>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <div className="w-9 h-9 rounded-full bg-[#4CD964]/15 text-[#3aa94e] flex items-center justify-center text-xs font-semibold">SB</div>
+                      <div>
+                        <p className="text-sm font-medium text-gray-700">Sarah Benali</p>
+                        <p className="text-xs text-gray-500">Tomorrow · 10:00</p>
+                      </div>
+                    </div>
+                    <div className="mt-4 flex gap-2">
+                      <span className="flex-1 text-center text-xs font-semibold text-white bg-[#4CD964] rounded-lg py-2">Confirm</span>
+                      <span className="flex-1 text-center text-xs font-semibold text-gray-600 bg-gray-100 rounded-lg py-2">Reschedule</span>
+                    </div>
+                  </div>
+                  <div className="mt-3 flex items-center justify-between rounded-xl border border-gray-100 bg-white px-4 py-3 text-xs text-gray-500">
+                    <span>2 more requests waiting</span>
+                    <span className="text-[#3aa94e] font-semibold">View all</span>
                   </div>
                 </div>
               </div>

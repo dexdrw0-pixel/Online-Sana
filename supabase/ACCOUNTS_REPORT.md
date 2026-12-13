@@ -412,7 +412,7 @@ dark/light mode) is unchanged.
 These runs are historical: they used `001`–`003` and the old email+phone
 signup. They still prove the tenant isolation and the locked-state lockdown.
 
-Target: `https://ejfzawyhudjxvrazvwqk.supabase.co`, using only the
+Target: the retired Supabase project (historical run), using only the
 publishable/anon key (no `service_role` anywhere).
 
 `node scripts/verify-accounts.mjs` — **48 passed, 0 failed** (one email account

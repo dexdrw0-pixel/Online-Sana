@@ -6,7 +6,7 @@
        by this inline script. With only default-src 'none' the script was
        blocked and boot failures stayed invisible (infinite spinner). -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'" />
-  <title>Sana — Clinic Dashboard</title>
+  <title>Sana Clinic Management</title>
   <style>
     html, body { height: 100%; margin: 0; background: #0a0f1a; color: #e8ecf3;
       font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
@@ -33,11 +33,11 @@
 <body>
   <div class="wrap">
     <div class="ring" id="ring"></div>
-    <h1 id="title">Starting Sana…</h1>
+    <h1 id="title">Starting Sana Clinic Management…</h1>
     <p id="sub">Getting things ready — this only takes a moment.</p>
 
     <div class="box" id="errBox" hidden>
-      <h1>Sana couldn&apos;t start</h1>
+      <h1>Sana Clinic Management couldn&apos;t start</h1>
       <p>Something went wrong while starting. Your data is safe — please try again.</p>
       <button class="btn" id="retry">Retry</button>
       <details id="tech">

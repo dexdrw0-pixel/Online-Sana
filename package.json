@@ -23,7 +23,7 @@
   },
   "build": {
     "appId": "com.sana.clinicdashboard",
-    "productName": "Sana Clinic Dashboard",
+    "productName": "Sana Clinic Management",
     "npmRebuild": false,
     "electronDist": "node_modules/electron/dist",
     "asarUnpack": [
@@ -55,7 +55,7 @@
     "win": {
       "target": "nsis",
       "icon": "build/icon.ico",
-      "artifactName": "sana clinic management 1.0 Setup.${ext}"
+      "artifactName": "Sana Clinic Management Setup.${ext}"
     },
     "nsis": {
       "oneClick": false,

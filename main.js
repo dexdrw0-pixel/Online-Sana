@@ -58,7 +58,7 @@ function loadingHtmlPath() {
 // offline PC always leaves a traceable file: version, packaged mode, paths,
 // PIDs, spawn/exit codes, stdout/stderr, error stacks and readiness.
 const slog = createStartupLogger(path.join(app.getPath('userData'), 'logs'));
-slog.log('=== Sana Clinic Dashboard startup ===');
+slog.log('=== Sana Clinic Management startup ===');
 slog.log('app version:', app.getVersion(), '| isPackaged:', app.isPackaged);
 slog.log('execPath:', process.execPath);
 slog.log('resourcesPath:', process.resourcesPath);
@@ -512,7 +512,7 @@ async function createWindow() {
     show: false,
     autoHideMenuBar: true,
     backgroundColor: '#0a0f1a',
-    title: 'Sana — Clinic Dashboard',
+    title: 'Sana Clinic Management',
     icon: path.join(__dirname, 'build', 'icon.ico'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),

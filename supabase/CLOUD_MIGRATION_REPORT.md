@@ -1,7 +1,7 @@
 # Sana Cloud migration report
 
 Branch: `cloud-supabase` (base `main` @ `01a12dd`)
-Target project: `https://ejfzawyhudjxvrazvwqk.supabase.co`
+Target project: the retired Supabase project (historical)
 
 This document describes the completed cloud data layer, what changed, what is
 intentionally different from the offline build, and what still has to be
@@ -334,7 +334,7 @@ Do not treat the cloud path as production-verified until those steps pass.
    existing license-provisioning SQL.
 3. Ensure `.env` contains:
    ```
-   VITE_SUPABASE_URL=https://ejfzawyhudjxvrazvwqk.supabase.co
+   VITE_SUPABASE_URL=https://dahdekyeakcwdzwcllvn.supabase.co
    VITE_SUPABASE_ANON_KEY=<publishable key>
    ```
 4. `npm.cmd run build` and launch; activate with the license key.

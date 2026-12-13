@@ -40,7 +40,7 @@ function RootRedirect() {
   if (initializing || accountStatus === 'loading') {
     return (
       <div className="min-h-screen bg-[#0F1420] flex items-center justify-center">
-        <p className="text-sm text-gray-400">Starting Sana…</p>
+        <p className="text-sm text-gray-400">Starting Sana Clinic Management…</p>
       </div>
     );
   }
@@ -70,7 +70,7 @@ function AuthRoutes() {
   if (initializing || accountStatus === 'loading') {
     return (
       <div className="min-h-screen bg-[#0F1420] flex items-center justify-center">
-        <p className="text-sm text-gray-400">Starting Sana…</p>
+        <p className="text-sm text-gray-400">Starting Sana Clinic Management…</p>
       </div>
     );
   }

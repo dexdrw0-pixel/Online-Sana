@@ -21,7 +21,7 @@ export default function RequireValidLicense({ children }) {
   if (initializing || accountStatus === 'loading') {
     return (
       <FullScreen>
-        <p className="text-sm text-gray-400">Starting Sana…</p>
+        <p className="text-sm text-gray-400">Starting Sana Clinic Management…</p>
       </FullScreen>
     );
   }

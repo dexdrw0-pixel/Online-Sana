@@ -1,4 +1,4 @@
-# Sana Clinic Dashboard
+# Sana Clinic Management
 
 Offline-first clinic dashboard for managing patients, doctors, appointments,
 inventory and analytics. Ships as a single installable desktop app with a
@@ -7,7 +7,7 @@ database setup, and no internet required.
 
 ## Quick start
 
-1. Run `Sana Clinic Dashboard Setup.exe` and follow the installer wizard.
+1. Run `Sana Clinic Management Setup.exe` and follow the installer wizard.
 2. On first launch the app silently provisions a private PostgreSQL cluster inside
    the user's local data directory (`%APPDATA%\sana-dashboard`), applies schema
    migrations, and starts the API server — all automatically.
@@ -123,8 +123,9 @@ The script reads those two variables from the current environment only (it never
 
 ## Notes
 
-- The user data directory path is based on the Electron `name` field in
-  `package.json` (`sana-dashboard`), not the `productName`.
+- Electron prefers `productName`, so packaged builds store user data in
+  `%APPDATA%\Sana Clinic Management`. Renaming the app creates a fresh local
+  profile; cloud data and uploaded files are unaffected.
 - For production, PostgreSQL auth should remain in `scram-sha-256` mode.
-- The hosted Supabase project (`oinveheqzbxkraccjajo`) is no longer used. Its
-  schema is preserved at `supabase/schema_dump.sql` for reference.
+- An older hosted Supabase project is no longer used. Its schema is preserved
+  at `supabase/schema_dump.sql` for reference.
